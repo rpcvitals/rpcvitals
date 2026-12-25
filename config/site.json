@@ -15,7 +15,7 @@
   "pypi_package_url": "",
   "zenodo_doi": "10.5281/zenodo.25637283",
   "zenodo_concept_doi": "10.5281/zenodo.25637282",
-  "hf_dataset_url": "",
+  "hf_dataset_url": "https://huggingface.co/datasets/rpcvitals/benchmarks",
   "data_license": "CC-BY-4.0",
   "data_license_url": "https://creativecommons.org/licenses/by/4.0/",
   "stewardship_disclosure": "RPCVitals is an independent, open-source Web3 RPC benchmark initiated and infrastructure-funded by the BlockVectra team. All production probes run on third-party multi-cloud hosts, never inside any provider facility, and every scoring formula, config, redacted JSONL evidence log, and CI neutrality rule (NR-01..NR-08) is 100% public and reproducible under identical rules for every provider."
