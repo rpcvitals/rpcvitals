@@ -48,8 +48,10 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
         doc = json.loads(citable_path.read_text(encoding="utf-8"))
         self.assertEqual(doc["kind"], "citable")
         self.assertEqual(doc["license"], "CC-BY-4.0")
-        self.assertIsNone(doc["doi"])
-        self.assertIsNone(doc["doi_url"])
+        expected_doi = str(self.lb["site"].get("zenodo_doi") or "").strip() or None
+        expected_doi_url = f"https://doi.org/{expected_doi}" if expected_doi else None
+        self.assertEqual(doc["doi"], expected_doi)
+        self.assertEqual(doc["doi_url"], expected_doi_url)
         self.assertEqual(doc["count"], 8)
         expected_slugs = {
             "rpc-standard-mix-cost", "rpc-getlogs-cost", "rpc-defi-bot-monthly-tco",
@@ -64,7 +66,7 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
             self.assertEqual(st["slug"], slug)
             self.assertTrue(st["headline"])
             self.assertTrue(st["quote"])
-            self.assertIsNone(st["cite"]["doi"])
+            self.assertEqual(st["cite"]["doi"], expected_doi)
             self.assertEqual(st["cite"]["license"], "CC-BY-4.0")
 
     def test_optional_doi_lights_up_when_configured(self) -> None:
@@ -77,7 +79,7 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
         self.assertEqual(citable_doc["doi_url"], "https://doi.org/10.5281/zenodo.9999999")
         self.assertIn("https://doi.org/10.5281/zenodo.9999999", stats["rpc-standard-mix-cost"]["cite"]["text"])
         self.assertIn("10.5281/zenodo.9999999", render_ai.footer_doi_html(lb_with_doi["site"]))
-        self.assertEqual(render_ai.footer_doi_html(self.lb["site"]), "")
+        self.assertEqual(render_ai.footer_doi_html({**self.lb["site"], "zenodo_doi": ""}), "")
 
     def test_benchmarks_pages_md_og_sitemap_and_headers(self) -> None:
         sitemap = (self.out / "sitemap.xml").read_text(encoding="utf-8")
