@@ -1,0 +1,14 @@
+name: Public Sanitize Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sanitize:
+    uses: blockvectra/.github/.github/workflows/public-sanitize-gate.yml@main
