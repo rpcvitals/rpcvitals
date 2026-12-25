@@ -1,0 +1,59 @@
+name: Public CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.24.0"
+
+      - name: Neutrality & redaction gate
+        run: python3 scripts/check_neutrality.py --root .
+
+      - name: Python offline unit tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Node analytics & MCP contract tests
+        run: node --test tests/*.test.mjs
+
+      - name: Static site build, SEO gate & Parquet metadata check
+        run: |
+          python3 site/build_site.py \
+            --input data/baselines/2026-12-18-baseline-v1.json \
+            --out "$RUNNER_TEMP/rv-ci-dist" \
+            --config config/providers.example.json
+          python3 scripts/check_seo.py --dist "$RUNNER_TEMP/rv-ci-dist"
+          python3 scripts/export_parquet_dataset.py \
+            --api-dir "$RUNNER_TEMP/rv-ci-dist/api/v1" \
+            --out "$RUNNER_TEMP/rv-ci-pq" \
+            --metadata-only
+
+      - name: Build and smoke-test Python SDK
+        run: |
+          python3 -m pip install --quiet build twine
+          python3 -m build packages/python-sdk --outdir "$RUNNER_TEMP/rv-sdk-dist"
+          twine check "$RUNNER_TEMP/rv-sdk-dist"/*
+          python3 -m venv "$RUNNER_TEMP/rv-sdk-venv"
+          "$RUNNER_TEMP/rv-sdk-venv/bin/pip" install --quiet "$RUNNER_TEMP/rv-sdk-dist"/*.whl
+          "$RUNNER_TEMP/rv-sdk-venv/bin/rpcvitals" --help >/dev/null
+          "$RUNNER_TEMP/rv-sdk-venv/bin/python" -c "import rpcvitals; assert rpcvitals.RPCVitalsClient"

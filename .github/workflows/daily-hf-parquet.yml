@@ -1,0 +1,65 @@
+name: Daily Hugging Face Parquet Snapshot
+
+on:
+  schedule:
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-hf-parquet
+  cancel-in-progress: false
+
+jobs:
+  export-parquet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Export Hive-partitioned Parquet and push to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_DATASET_REPO: ${{ vars.HF_DATASET_REPO || 'rpcvitals/benchmarks' }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "[skip] HF_TOKEN secret not configured on repository"
+            exit 0
+          fi
+          python3 -m pip install --quiet pyarrow huggingface_hub
+          python3 scripts/export_parquet_dataset.py \
+            --base-url https://rpcvitals.com \
+            --out "$RUNNER_TEMP/hf-dataset" \
+            --repo-id "$HF_DATASET_REPO"
+          python3 - <<'PY'
+          import json, os, pathlib, sys
+          from huggingface_hub import HfApi
+
+          root = pathlib.Path(os.environ["RUNNER_TEMP"]) / "hf-dataset"
+          pqs = sorted(root.rglob("*.parquet"))
+          if len(pqs) < 3:
+              sys.exit(f"[FAIL] expected at least 3 parquet files, found {len(pqs)}")
+          for p in pqs:
+              if p.read_bytes()[:4] != b"PAR1":
+                  sys.exit(f"[FAIL] invalid parquet header: {p}")
+          croissant = json.loads((root / "croissant.json").read_text(encoding="utf-8"))
+          if croissant.get("conformsTo") != "http://mlcommons.org/croissant/1.0":
+              sys.exit("[FAIL] invalid croissant.json metadata")
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path=str(root),
+              repo_id=os.environ["HF_DATASET_REPO"],
+              repo_type="dataset",
+              commit_message="chore(data): daily RPCVitals benchmark snapshot",
+          )
+          print(f"[PASS] uploaded {len(pqs)} parquet files to {os.environ['HF_DATASET_REPO']}")
+          PY

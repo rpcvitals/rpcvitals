@@ -1,0 +1,44 @@
+name: Public Security Baseline
+on:
+  pull_request: {branches: [main]}
+  push: {branches: [main]}
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Scan for weak TLS settings and hardcoded secrets
+        shell: python
+        run: |
+          import pathlib, re, sys
+          SELF = ".github/workflows/crypto-baseline.yml"
+          SKIP = {".git", "dist", "__pycache__", ".venv", "node_modules", ".terraform"}
+          RULES = {
+              "WEAK_TLS_MIN_VERSION": r"MinVersion:\s*tls\.VersionTLS1[0-2]\b|min_tls_version\s*=\s*\"1\.[0-2]\"",
+              "WEAK_TLS_PROTOCOL": r"ssl\.PROTOCOL_(SSLv[23]|TLSv1(_1)?)\b|--tlsv1\.[01]\b",
+              "TLS_VERIFY_DISABLED": r"InsecureSkipVerify:\s*true|verify\s*=\s*False\b|CERT_NON[E]|curl\s.*\s(-k|--insecure)\b",
+              "PRIVATE_KEY_BLOCK": "-----BEGIN [A-Z ]*" + "PRIVATE KEY-----",
+              "CLOUD_ACCESS_KEY": r"\b(AKIA|ASIA)[0-9A-Z]{16}\b",
+              "GITHUB_TOKEN": r"\bgh[pousr]_[A-Za-z0-9]{36,}\b",
+              "CHAT_TOKEN": r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b",
+          }
+          compiled = {k: re.compile(v) for k, v in RULES.items()}
+          hits = []
+          for p in sorted(pathlib.Path(".").rglob("*")):
+              if not p.is_file() or any(part in SKIP for part in p.parts) or p.as_posix() == SELF:
+                  continue
+              try:
+                  text = p.read_text(encoding="utf-8")
+              except (UnicodeDecodeError, OSError):
+                  continue
+              for n, line in enumerate(text.splitlines(), 1):
+                  hits += [f"[{k}] {p}:{n}" for k, rx in compiled.items() if rx.search(line)]
+          print("\n".join(hits) or "[PASS] public security baseline: 0 findings")
+          sys.exit(1 if hits else 0)

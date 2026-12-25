@@ -1,0 +1,42 @@
+name: Publish Python SDK to PyPI
+
+on:
+  push:
+    tags:
+      - "py-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/rpcvitals
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build and verify Python SDK distributions
+        run: |
+          python3 -m pip install --quiet build twine
+          python3 -m build packages/python-sdk --outdir dist-pypi
+          twine check dist-pypi/*
+          python3 -m venv "$RUNNER_TEMP/pypi-smoke"
+          "$RUNNER_TEMP/pypi-smoke/bin/pip" install --quiet dist-pypi/*.whl
+          "$RUNNER_TEMP/pypi-smoke/bin/rpcvitals" --help >/dev/null
+          "$RUNNER_TEMP/pypi-smoke/bin/python" -c "import rpcvitals; assert rpcvitals.RPCVitalsClient"
+
+      - name: Publish distribution to PyPI via OIDC Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pypi/
