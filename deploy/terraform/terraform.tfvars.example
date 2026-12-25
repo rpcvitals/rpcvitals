@@ -1,0 +1,43 @@
+# Copy to terraform.tfvars (never commit it). Cloud API tokens are NOT set here:
+#   read -rs DIGITALOCEAN_TOKEN && export DIGITALOCEAN_TOKEN
+#   read -rs VULTR_API_KEY && export VULTR_API_KEY
+#   read -rs CLOUDFLARE_API_TOKEN && export CLOUDFLARE_API_TOKEN
+
+# Documentation ranges only (RFC 5737 / RFC 3849); replace with your operator egress CIDRs.
+admin_ssh_cidrs = ["203.0.113.10/32", "2001:db8::/64"]
+
+ssh_public_key = "ecdsa-sha2-nistp384 REPLACE_WITH_OPERATOR_PUBLIC_KEY ops@rpcvitals.com"
+
+cloudflare_account_id = "REPLACE_WITH_INDEPENDENT_CF_ACCOUNT_ID"
+cloudflare_zone_id    = "REPLACE_WITH_RPCVITALS_COM_ZONE_ID"
+
+public_domain           = "rpcvitals.com"
+pages_project_name      = "rpcvitals"
+pages_production_branch = "main"
+attach_public_domain    = false
+
+# Permanent 301 (full path + query) to https://rpcvitals.com once attach_public_domain = true.
+# "" = the primary zone above; rpcvitals.org / rpcvitals.io are separate zones in the same independent account.
+redirect_hosts = {
+  "www.rpcvitals.com" = ""
+  "rpcvitals.org"     = "REPLACE_WITH_RPCVITALS_ORG_ZONE_ID"
+  "rpcvitals.io"      = "REPLACE_WITH_RPCVITALS_IO_ZONE_ID"
+}
+
+# Cloudflare Access allowlist for *.pages.dev previews (neutral-domain mailboxes only, never personal PII).
+preview_access_emails           = ["ops@rpcvitals.com"]
+preview_access_session_duration = "8h"
+
+ingest_bucket_name   = "rpcvitals-ingest"
+evidence_bucket_name = "rpcvitals-evidence"
+r2_location          = "WEUR"
+
+aggregator_region = "fra1"
+aggregator_size   = "s-1vcpu-1gb"
+do_probe_size     = "s-1vcpu-512mb-10gb"
+vultr_probe_plan  = "vc2-1c-1gb"
+env_tag           = "rpcvitals-prod"
+
+# Aggregator runtime: official Node.js tarball (>= 22.24.0, sha256-pinned in bootstrap-aggregator.sh) + exact wrangler.
+aggregator_node_version = "22.24.0"
+wrangler_version        = "4.176.0"

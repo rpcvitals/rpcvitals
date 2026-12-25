@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "brand_name": "RPCVitals",
+  "tagline": "Core RPC Vitals",
+  "description": "Independent, open-source, reproducible global Web3 RPC latency, head-freshness, real-workload, and reliability benchmark.",
+  "site_origin": "https://rpcvitals.com",
+  "redirect_domains": ["www.rpcvitals.com", "rpcvitals.org", "rpcvitals.io"],
+  "contact_email": "submit@rpcvitals.com",
+  "ops_email": "ops@rpcvitals.com",
+  "public_repo_url": "https://github.com/rpcvitals/rpcvitals",
+  "public_org": "rpcvitals",
+  "cli_package": "@rpcvitals/cli",
+  "npm_package_url": "",
+  "pypi_package": "rpcvitals",
+  "pypi_package_url": "",
+  "zenodo_doi": "",
+  "zenodo_concept_doi": "",
+  "hf_dataset_url": "",
+  "data_license": "CC-BY-4.0",
+  "data_license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "stewardship_disclosure": "RPCVitals is an independent, open-source Web3 RPC benchmark initiated and infrastructure-funded by the BlockVectra team. All production probes run on third-party multi-cloud hosts, never inside any provider facility, and every scoring formula, config, redacted JSONL evidence log, and CI neutrality rule (NR-01..NR-08) is 100% public and reproducible under identical rules for every provider."
+}

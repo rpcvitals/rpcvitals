@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "note": "Neutral Real-Workload probe SSOT (deep archive, getLogs backfill, multichain coverage, reference pricing). Identical workloads are applied to every provider; any provider may open a PR to correct heights, contracts, chain IDs, or pricing. Deep-archive probes carry an expected_result that is a deterministic on-chain fact cross-checked against at least two independent endpoints (see deep_archive_cross_check); a depth only counts as supported when every probe matches and at least one expected value is non-zero (all-zero answers cannot distinguish real archive state). Depths without such a probe are reported as unverified and never counted.",
+  "deep_archive_cross_check": {"date": "2026-12-18", "note": "Every expected_result below was re-read on 2026-12-18 from at least two independent archive endpoints with identical answers (BNB Smart Chain values from three). Each chain has at least one non-zero expectation per depth so a depth can be verified rather than left unverified."},
+  "deep_archive_probes": {
+    "eth": [
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x00000000219ab540356cbb839cbe05303d7705fa", "{block}"], "expected_result": "0x0"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_call", "params": [{"to": "0xdac17f958d2ee523a2206206994597c13d831ec7", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x87cd3b7f4dbbfe553db92ac1c97c6c24231c5d26", "{block}"], "expected_result": "0x3e9290c0d05e9902d8"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_getBalance", "params": ["0x00000000219ab540356cbb839cbe05303d7705fa", "{block}"], "expected_result": "0x0"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_call", "params": [{"to": "0xdac17f958d2ee523a2206206994597c13d831ec7", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x000000000000000000000000000000000000000000000000000036ab7168c880"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_getBalance", "params": ["0x00000000219ab540356cbb839cbe05303d7705fa", "{block}"], "expected_result": "0x0"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_call", "params": [{"to": "0xdac17f958d2ee523a2206206994597c13d831ec7", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x0000000000000000000000000000000000000000000000000013f5a49178b055"}
+    ],
+    "base": [
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x4200000000000000000000000000000000000006", "{block}"], "expected_result": "0x0"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_call", "params": [{"to": "0x4200000000000000000000000000000000000006", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x0000000000000000000000000000000000000000000000000000000000000000"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x4200000000000000000000000000000000000011", "{block}"], "expected_result": "0x240f7e949d385c0"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_getBalance", "params": ["0x4200000000000000000000000000000000000006", "{block}"], "expected_result": "0x90ea401b653dc0424a3"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_call", "params": [{"to": "0x4200000000000000000000000000000000000006", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x00000000000000000000000000000000000000000000090ea401b653dc0424a3"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_getBalance", "params": ["0x4200000000000000000000000000000000000006", "{block}"], "expected_result": "0xa14ec921ccccf1c3196"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_call", "params": [{"to": "0x4200000000000000000000000000000000000006", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x000000000000000000000000000000000000000000000a14ec921ccccf1c3196"}
+    ],
+    "bsc": [
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "{block}"], "expected_result": "0x0"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x0000000000000000000000000000000000001004", "{block}"], "expected_result": "0x91eb5451731087025b3800"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_getBalance", "params": ["0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "{block}"], "expected_result": "0x363415d8dd6913727dd0b"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_call", "params": [{"to": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x0000000000000000000000000000000000000000000363415d8dd6913727dd0b"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_getBalance", "params": ["0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "{block}"], "expected_result": "0x60d77d0f387b63643c2c8"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_call", "params": [{"to": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x000000000000000000000000000000000000000000060d77d0f387b63643c2c8"}
+    ],
+    "polygon": [
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", "{block}"], "expected_result": "0x0"},
+      {"depth": "genesis_near", "block_hex": "0x10000", "method": "eth_getBalance", "params": ["0x0000000000000000000000000000000000001010", "{block}"], "expected_result": "0x204fcce2566d5cec606b8000"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_getBalance", "params": ["0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", "{block}"], "expected_result": "0x0"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_call", "params": [{"to": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x0000000000000000000000000000000000000000000000000000000000000000"},
+      {"depth": "mid_history", "block_hex": "0x4c4b40", "method": "eth_getBalance", "params": ["0x0000000000000000000000000000000000000000", "{block}"], "expected_result": "0x163a983bc76e000"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_getBalance", "params": ["0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", "{block}"], "expected_result": "0x45bdf0ba627141c487d8c"},
+      {"depth": "deep_history", "block_hex": "0x989680", "method": "eth_call", "params": [{"to": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270", "data": "0x18160ddd"}, "{block}"], "expected_result": "0x000000000000000000000000000000000000000000045bdf0ba627141c487d8c"}
+    ]
+  },
+  "getlogs_backfill": {
+    "target_blocks": 1000000,
+    "span_ladder": [10, 100, 500, 1000, 2000, 5000, 10000],
+    "samples_at_max_span": 3,
+    "chains": {
+      "eth": {
+        "end_block_hex": "0x1312d00",
+        "address": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+        "topics": ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+        "label": "USDT Transfer",
+        "expected_log_counts": {"10": 192, "100": 1812, "500": 9715, "1000": 19264},
+        "sparse_control": {"address": "0x1f98431c8ad98523631ae4a59f267346ea31f984", "topics": ["0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118"], "label": "Uniswap V3 Factory PoolCreated", "end_block_hex": "0x1312d00", "expected_log_counts": {"10": 0, "100": 0, "500": 2, "1000": 7, "2000": 16, "5000": 26, "10000": 60}},
+        "cross_checked": {"date": "2026-12-18", "independent_endpoints": 2}
+      },
+      "base": {
+        "end_block_hex": "0x1312d00",
+        "address": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "topics": ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+        "label": "USDC Transfer",
+        "expected_log_counts": {"10": 70, "100": 763, "500": 4214, "1000": 9233},
+        "sparse_control": {"address": "0x33128a8fc17869897dce68ed026d694621f6fdfd", "topics": ["0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118"], "label": "Uniswap V3 Factory PoolCreated", "end_block_hex": "0x1312d00", "expected_log_counts": {"10": 0, "100": 0, "500": 3, "1000": 7, "2000": 17, "5000": 62, "10000": 103}},
+        "cross_checked": {"date": "2026-12-18", "independent_endpoints": 2}
+      },
+      "bsc": {
+        "end_block_hex": "0x2625a00",
+        "address": "0x55d398326f99059ff775485246999027b3197955",
+        "topics": ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+        "label": "USDT (BEP-20) Transfer",
+        "sparse_control": {"address": "0x0bfbcf9fa4f9c56b0f40a671ad40e0805a091865", "topics": ["0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118"], "label": "PancakeSwap V3 Factory PoolCreated", "end_block_hex": "0x2625a00"},
+        "cross_checked": {"date": "2026-12-18", "independent_endpoints": 1, "note": "expected_log_counts withheld until a second independent endpoint confirms them; spans are checked for shape only."}
+      },
+      "polygon": {
+        "end_block_hex": "0x3938700",
+        "address": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+        "topics": ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+        "label": "USDC Transfer",
+        "expected_log_counts": {"10": 21, "100": 314, "500": 2161, "1000": 4365},
+        "sparse_control": {"address": "0x1f98431c8ad98523631ae4a59f267346ea31f984", "topics": ["0x783cca1c0412dd0d695e784568c96da2e9c22ff989357a2e8b1d9b2b4e6b7118"], "label": "Uniswap V3 Factory PoolCreated", "end_block_hex": "0x3938700", "expected_log_counts": {"10": 0, "100": 0, "500": 0, "1000": 0, "2000": 1, "5000": 4, "10000": 9}},
+        "cross_checked": {"date": "2026-12-18", "independent_endpoints": 2}
+      }
+    },
+    "note": "expected_log_counts maps each span on span_ladder to the exact log count of the window [end_block - span + 1, end_block], cross-checked on 2026-12-18 by independent endpoints (chunked queries). A provider that silently truncates a window is scored result_mismatch, never as a larger span. Spans without a count are checked for shape only. sparse_control is a low-frequency event (DEX factory PoolCreated) queried over the same ladder: it separates wide-range sparse-query capability from high-density log throughput."
+  },
+  "selection_policy": {
+    "rule": "Top-N public mainnets by objective, publicly reproducible industry metrics: DeFi TVL (public chain TVL rankings) and on-chain activity (daily transactions / active addresses), restricted to chains that expose a standard Ethereum JSON-RPC or Solana JSON-RPC interface. Zero subjective additions: no chain is included because a tested provider promotes or specialises in it.",
+    "identity_check": "EVM chains are matched by eth_chainId == chain_id_hex; non-EVM chains declare rpc_family and are matched by their own genesis identity (Solana: getGenesisHash). Chains whose identity value is not publicly confirmed are excluded instead of listed with a null ID.",
+    "snapshot": "2026-12-18",
+    "review": "Re-ranked by public PR with metric references; any provider or third party may propose additions or removals under the same rule."
+  },
+  "multichain_catalog": [
+    {"chain": "eth", "name": "Ethereum", "rpc_family": "evm", "chain_id_hex": "0x1"},
+    {"chain": "base", "name": "Base", "rpc_family": "evm", "chain_id_hex": "0x2105"},
+    {"chain": "arbitrum", "name": "Arbitrum One", "rpc_family": "evm", "chain_id_hex": "0xa4b1"},
+    {"chain": "bsc", "name": "BNB Smart Chain", "rpc_family": "evm", "chain_id_hex": "0x38"},
+    {"chain": "polygon", "name": "Polygon PoS", "rpc_family": "evm", "chain_id_hex": "0x89"},
+    {"chain": "optimism", "name": "OP Mainnet", "rpc_family": "evm", "chain_id_hex": "0xa"},
+    {"chain": "avalanche", "name": "Avalanche C-Chain", "rpc_family": "evm", "chain_id_hex": "0xa86a"},
+    {"chain": "zksync", "name": "ZKsync Era", "rpc_family": "evm", "chain_id_hex": "0x144"},
+    {"chain": "linea", "name": "Linea", "rpc_family": "evm", "chain_id_hex": "0xe708"},
+    {"chain": "scroll", "name": "Scroll", "rpc_family": "evm", "chain_id_hex": "0x82750"},
+    {"chain": "solana", "name": "Solana", "rpc_family": "solana", "genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d", "identity_method": "getGenesisHash", "note": "Non-EVM: identity is verified by getGenesisHash == genesis_hash (mainnet-beta), never by an EVM chain ID."}
+  ],
+  "pricing_catalog": {
+    "note": "Neutral reference pricing used for backfill cost ESTIMATES and the pricing panorama. Entries with verified=true were transcribed from each provider's own public pricing page on verified_at; verified=false entries remain unconfirmed approximations. Values are NOT invoices or authoritative quotes. Any provider may open a PR with a public pricing-page reference to correct its own entry; null means no public list rate (cost is reported as unknown, never guessed).",
+    "verified_at": "2026-12-21",
+    "standard_mix_weights": {"eth_call": 0.40, "eth_blockNumber": 0.30, "eth_getLogs": 0.20, "archive_read": 0.10},
+    "method_groups": [
+      {"id": "core_read", "label": "Core Read"},
+      {"id": "block_logs", "label": "Block & Logs"},
+      {"id": "compute_write", "label": "Compute & Write"},
+      {"id": "archive", "label": "Archive"},
+      {"id": "trace_sim_ws", "label": "Trace, Sim & WS"}
+    ],
+    "method_catalog": [
+      {"id": "eth_blockNumber", "label": "eth_blockNumber", "group": "core_read", "note": "Latest head height poll"},
+      {"id": "eth_getBalance", "label": "eth_getBalance", "group": "core_read", "note": "Account native balance lookup"},
+      {"id": "eth_getTransactionReceipt", "label": "eth_getTransactionReceipt", "group": "core_read", "note": "Single tx receipt lookup"},
+      {"id": "eth_getBlockByNumber", "label": "eth_getBlockByNumber", "group": "block_logs", "note": "Full or header block fetch"},
+      {"id": "eth_getLogs", "label": "eth_getLogs", "group": "block_logs", "note": "Filtered event log scan"},
+      {"id": "eth_getBlockReceipts", "label": "eth_getBlockReceipts", "group": "block_logs", "note": "All receipts in one block"},
+      {"id": "eth_call", "label": "eth_call", "group": "compute_write", "note": "Read-only EVM state execution"},
+      {"id": "eth_estimateGas", "label": "eth_estimateGas", "group": "compute_write", "note": "Gas estimation simulation"},
+      {"id": "eth_sendRawTransaction", "label": "eth_sendRawTransaction", "group": "compute_write", "note": "Signed tx broadcast"},
+      {"id": "eth_call_archive", "label": "eth_call (archive)", "group": "archive", "note": "Historical block EVM call"},
+      {"id": "eth_getLogs_archive", "label": "eth_getLogs (archive)", "group": "archive", "note": "Historical event log query"},
+      {"id": "debug_traceTransaction", "label": "debug_traceTransaction", "group": "trace_sim_ws", "note": "EVM opcode/call tracer"},
+      {"id": "trace_block", "label": "trace_block", "group": "trace_sim_ws", "note": "Parity/Erigon block trace"},
+      {"id": "eth_simulateV1", "label": "eth_simulateV1 / sim", "group": "trace_sim_ws", "note": "Pre-execution tx simulation"},
+      {"id": "eth_subscribe", "label": "eth_subscribe (WS)", "group": "trace_sim_ws", "note": "WebSocket stream setup / event"}
+    ],
+    "workload_presets": {
+      "defi_bot": {"label": "DeFi / MEV Bot", "monthly_reqs_m": 50, "mix": {"eth_call": 0.60, "eth_blockNumber": 0.30, "eth_getLogs": 0.10, "archive_read": 0.0}},
+      "indexer": {"label": "Indexer / Log Backfill", "monthly_reqs_m": 20, "mix": {"eth_call": 0.10, "eth_blockNumber": 0.10, "eth_getLogs": 0.70, "archive_read": 0.10}},
+      "wallet_app": {"label": "Wallet / dApp Frontend", "monthly_reqs_m": 10, "mix": {"eth_call": 0.45, "eth_blockNumber": 0.40, "eth_getLogs": 0.10, "archive_read": 0.05}},
+      "ai_analytics": {"label": "AI Agent / Analytics", "monthly_reqs_m": 100, "mix": {"eth_call": 0.40, "eth_blockNumber": 0.20, "eth_getLogs": 0.25, "archive_read": 0.15}}
+    },
+    "providers": {
+      "alchemy": {"has_paid_tier": true, "usd_per_1m_cu": 0.45, "entry_usd_per_1m_cu": 0.50, "billing_unit": "CU", "billing_model": "Monthly PAYG", "entry_base_usd_mo": 0.0, "block_number_cu": 10, "eth_call_cu": 26, "getlogs_cu_per_call": 60, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 10, "eth_getBalance": 20, "eth_getTransactionReceipt": 20, "eth_getBlockByNumber": 20, "eth_getLogs": 60, "eth_getBlockReceipts": 20, "eth_call": 26, "eth_estimateGas": 20, "eth_sendRawTransaction": 40, "eth_call_archive": 26, "eth_getLogs_archive": 60, "debug_traceTransaction": 40, "trace_block": 20, "eth_simulateV1": 40, "eth_subscribe": 10}, "free_allowance": "30M CU / mo", "free_included_units": 30000000, "free_rate_limit": "300 CU/s", "paid_rate_limit": "10,000 CU/s", "getlogs_free_cap": "10 blocks (Free)", "archive_policy": "Included (1x)", "ws_policy": "Included", "failed_req_policy": "Not billed on 429", "onboarding": "Card for PAYG", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "Compute-unit based pay-as-you-go reference; correct via PR."},
+      "ankr": {"has_paid_tier": true, "usd_per_1m_cu": 0.10, "billing_unit": "API Credit", "billing_model": "Flat-Credit PAYG", "entry_base_usd_mo": 0.0, "block_number_cu": 200, "eth_call_cu": 200, "getlogs_cu_per_call": 200, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 200, "eth_getBalance": 200, "eth_getTransactionReceipt": 200, "eth_getBlockByNumber": 200, "eth_getLogs": 200, "eth_getBlockReceipts": 200, "eth_call": 200, "eth_estimateGas": 200, "eth_sendRawTransaction": 200, "eth_call_archive": 200, "eth_getLogs_archive": 200, "debug_traceTransaction": null, "trace_block": null, "eth_simulateV1": null, "eth_subscribe": 200}, "method_status": {"debug_traceTransaction": "Premium", "trace_block": "Premium", "eth_simulateV1": "N/P"}, "free_allowance": "200M cr / mo (~1M EVM)", "free_included_units": 200000000, "free_rate_limit": "30 RPS", "paid_rate_limit": "1,500+ RPS", "getlogs_free_cap": "Standard limits", "archive_policy": "Included all tiers", "ws_policy": "Paid / Premium", "failed_req_policy": "Standard", "onboarding": "Card / Crypto", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "API-credit based pay-as-you-go reference; correct via PR."},
+      "blockvectra": {"has_paid_tier": true, "usd_per_1m_cu": 0.10, "billing_unit": "CU", "billing_model": "Monthly PAYG (30d)", "entry_base_usd_mo": 0.0, "block_number_cu": 1, "eth_call_cu": 15, "getlogs_cu_per_call": 30, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 1, "eth_getBalance": 10, "eth_getTransactionReceipt": 10, "eth_getBlockByNumber": 5, "eth_getLogs": 30, "eth_getBlockReceipts": 10, "eth_call": 15, "eth_estimateGas": 20, "eth_sendRawTransaction": 30, "eth_call_archive": 15, "eth_getLogs_archive": 30, "debug_traceTransaction": 100, "trace_block": 100, "eth_simulateV1": 20, "eth_subscribe": 10}, "free_allowance": "30M CU / 30d", "free_included_units": 30000000, "free_rate_limit": "Public burst", "paid_rate_limit": "2,000 CU/s (10k burst)", "getlogs_free_cap": "Up to 1,000 blocks", "archive_policy": "Included (1x)", "ws_policy": "Supported chains", "failed_req_policy": "Rejected not billed", "onboarding": "No card · $0.01 crypto", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "Compute-unit based pay-as-you-go reference; correct via PR."},
+      "drpc": {"has_paid_tier": true, "usd_per_1m_cu": 0.30, "billing_unit": "CU", "billing_model": "Flat-CU PAYG", "entry_base_usd_mo": 0.0, "block_number_cu": 20, "eth_call_cu": 20, "getlogs_cu_per_call": 20, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 20, "eth_getBalance": 20, "eth_getTransactionReceipt": 20, "eth_getBlockByNumber": 20, "eth_getLogs": 20, "eth_getBlockReceipts": 20, "eth_call": 20, "eth_estimateGas": 20, "eth_sendRawTransaction": 20, "eth_call_archive": 20, "eth_getLogs_archive": 20, "debug_traceTransaction": 20, "trace_block": 20, "eth_simulateV1": 20, "eth_subscribe": 20}, "free_allowance": "210M CU / mo", "free_included_units": 210000000, "free_rate_limit": "25 RPS", "paid_rate_limit": "Unlimited PAYG", "getlogs_free_cap": "Up to 10,000 blocks", "archive_policy": "Included (1x)", "ws_policy": "Included", "failed_req_policy": "Not billed on error", "onboarding": "Card / Crypto", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "Compute-unit based pay-as-you-go reference; correct via PR."},
+      "infura": {"has_paid_tier": true, "usd_per_1m_cu": 0.11, "billing_unit": "Credit", "billing_model": "Daily Quota Reset", "entry_base_usd_mo": 50.0, "block_number_cu": 80, "eth_call_cu": 80, "getlogs_cu_per_call": 255, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 80, "eth_getBalance": 80, "eth_getTransactionReceipt": 80, "eth_getBlockByNumber": 80, "eth_getLogs": 255, "eth_getBlockReceipts": 1000, "eth_call": 80, "eth_estimateGas": 300, "eth_sendRawTransaction": 80, "eth_call_archive": 80, "eth_getLogs_archive": 255, "debug_traceTransaction": 1000, "trace_block": 300, "eth_simulateV1": null, "eth_subscribe": null}, "method_status": {"eth_simulateV1": "N/P", "eth_subscribe": "50 cr/evt"}, "free_allowance": "3M cr / day (no rollover)", "free_included_units": 90000000, "free_rate_limit": "500 cr/s", "paid_rate_limit": "4,000 cr/s (Dev)", "getlogs_free_cap": "Standard limits", "archive_policy": "Included (1x)", "ws_policy": "Included", "failed_req_policy": "Hard stop at daily cap", "onboarding": "Card for paid plans", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "Credit based plan-derived reference; correct via PR."},
+      "publicnode": {"has_paid_tier": false, "usd_per_1m_cu": 0.0, "billing_unit": "None (Public)", "billing_model": "Free Public Good", "entry_base_usd_mo": 0.0, "block_number_cu": 1, "eth_call_cu": 1, "getlogs_cu_per_call": 1, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 1, "eth_getBalance": 1, "eth_getTransactionReceipt": 1, "eth_getBlockByNumber": 1, "eth_getLogs": 1, "eth_getBlockReceipts": 1, "eth_call": 1, "eth_estimateGas": 1, "eth_sendRawTransaction": 1, "eth_call_archive": 1, "eth_getLogs_archive": 1, "debug_traceTransaction": null, "trace_block": null, "eth_simulateV1": null, "eth_subscribe": 1}, "method_status": {"debug_traceTransaction": "N/A", "trace_block": "N/A", "eth_simulateV1": "N/A"}, "free_allowance": "Keyless unlimited (soft cap)", "free_included_units": 0, "free_rate_limit": "Soft community limit", "paid_rate_limit": "No commercial SLA", "getlogs_free_cap": "Best-effort", "archive_policy": "Best-effort", "ws_policy": "Public WS", "failed_req_policy": "Free (no billing)", "onboarding": "Zero sign-up", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "Community public-only endpoint (no commercial paid tier or SLA); correct via PR."},
+      "quicknode": {"has_paid_tier": true, "usd_per_1m_cu": 0.50, "billing_unit": "API Credit", "billing_model": "Monthly Plan + Credits", "entry_base_usd_mo": 49.0, "block_number_cu": 20, "eth_call_cu": 20, "getlogs_cu_per_call": 20, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 20, "eth_getBalance": 20, "eth_getTransactionReceipt": 20, "eth_getBlockByNumber": 20, "eth_getLogs": 20, "eth_getBlockReceipts": 20, "eth_call": 20, "eth_estimateGas": 20, "eth_sendRawTransaction": 20, "eth_call_archive": 20, "eth_getLogs_archive": 20, "debug_traceTransaction": 40, "trace_block": 40, "eth_simulateV1": 20, "eth_subscribe": 20}, "free_allowance": "10M Credits (Trial)", "free_included_units": 10000000, "free_rate_limit": "Trial limit", "paid_rate_limit": "50-250 RPS by plan", "getlogs_free_cap": "Standard limits", "archive_policy": "Plan-included (1x)", "ws_policy": "Included", "failed_req_policy": "Overage / plan cap", "onboarding": "Card for paid plans", "verified": true, "verified_at": "2026-12-21", "public_pricing_note": "API-credit based plan-derived reference; correct via PR."},
+      "tenderly": {"has_paid_tier": true, "usd_per_1m_cu": null, "billing_unit": "TU", "billing_model": "Console / Modular Plan", "entry_base_usd_mo": null, "block_number_cu": 1, "eth_call_cu": 4, "getlogs_cu_per_call": 4, "archive_cu_multiplier": 1.0, "method_units": {"eth_blockNumber": 1, "eth_getBalance": 1, "eth_getTransactionReceipt": 1, "eth_getBlockByNumber": 1, "eth_getLogs": 1, "eth_getBlockReceipts": 1, "eth_call": 4, "eth_estimateGas": 4, "eth_sendRawTransaction": 20, "eth_call_archive": 4, "eth_getLogs_archive": 1, "debug_traceTransaction": 40, "trace_block": 40, "eth_simulateV1": null, "eth_subscribe": null}, "method_status": {"eth_simulateV1": "400 TU*", "eth_subscribe": "Variable"}, "free_allowance": "No Node RPC on Free", "free_included_units": 0, "free_rate_limit": "N/A (Free)", "paid_rate_limit": "300 TU/s (Pro 350M TU)", "getlogs_free_cap": "Paid plans only", "archive_policy": "Paid plans", "ws_policy": "Paid plans", "failed_req_policy": "Soft rate limits", "onboarding": "Console / Sales quote", "verified": false, "verified_at": "2026-12-21", "public_pricing_note": "TU weights published; no public $/1M TU list rate submitted yet; correct via PR."}
+    }
+  }
+}

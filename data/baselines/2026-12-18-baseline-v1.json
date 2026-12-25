@@ -1,0 +1,855 @@
+{
+  "schema_version": 1,
+  "kind": "baseline_v1",
+  "tier": "public",
+  "timestamp_utc": "2026-12-18T10:00:13Z",
+  "collection_mode": "baseline_preview",
+  "collection_note": "Single-vantage baseline preview snapshot; live 8-city multi-cloud telemetry begins once probe fleet heartbeats are active.",
+  "timestamp_note": "timestamp_utc is the end of the latest module measurement window in this snapshot; every module records its own observed_at (<= timestamp_utc), measurement_window and sample_n in module_observations.",
+  "provider_endpoint_kind": {
+    "QuickNode": "demo",
+    "Alchemy": "demo",
+    "Ankr": "none",
+    "Infura": "none",
+    "BlockVectra": "product",
+    "dRPC": "product",
+    "PublicNode": "product",
+    "Tenderly": "product"
+  },
+  "endpoint_kind_note": "Mirrors config/providers.example.json endpoint_kind. demo = vendor demo/documentation endpoint (reference only, never ranked as the vendor's production Public product); none = no keyless public endpoint (keyed-test only, excluded from the Public ranking). Values for demo/none providers are retained as raw preview observations, not as production Public results.",
+  "module_observations": {
+    "cities": {
+      "observed_at": "2026-12-18T05:43:00Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T05:43:00Z",
+        "end_utc": "2026-12-18T05:43:59Z",
+        "resolution": "minute"
+      },
+      "sample_n": {
+        "Frankfurt": 6,
+        "Paris": 3,
+        "London": 6,
+        "Ashburn": 6,
+        "San Jose": 6,
+        "Singapore": 6,
+        "Tokyo": 6,
+        "Seoul": 6,
+        "Sydney": 6,
+        "Sao Paulo": 6
+      },
+      "note": "CDN edge (cf_pop) first-byte reference; never used as the RPC ranking basis (NR-07)."
+    },
+    "competitor_8hub_post_p50_ms": {
+      "observed_at": "2026-12-18T05:43:00Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T05:43:00Z",
+        "end_utc": "2026-12-18T05:43:59Z",
+        "resolution": "minute"
+      },
+      "sample_n": null,
+      "sample_n_note": "Historical baseline preview fixture only (superseded by live third-party probe runs). Non-EU cells reflect early single-vantage preview estimates; live production telemetry comes exclusively from active probe heartbeats.",
+      "hub_alignment_note": "US-East hub label aligned to probe_regions na-ewr (Newark, Vultr ewr) for preview schema continuity."
+    },
+    "post_p50_ms": {
+      "observed_at": "2026-12-18T05:43:00Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T05:43:00Z",
+        "end_utc": "2026-12-18T05:43:59Z",
+        "resolution": "minute"
+      },
+      "sample_n": null,
+      "sample_n_note": "Per-method sample count was not recorded in this preview snapshot.",
+      "vantages": [
+        "eu_vantage",
+        "apac_vantage"
+      ]
+    },
+    "freshness_race_eu": {
+      "observed_at": "2026-12-18T06:02:02Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T05:54:23Z",
+        "end_utc": "2026-12-18T06:02:02Z"
+      },
+      "sample_n": 3,
+      "note": "Window bounded by the on-chain timestamps of blocks 26655273 (05:54:23Z) and 26655311 (06:01:59Z) plus the largest recorded arrival delta (2.844 s)."
+    },
+    "real_workload": {
+      "observed_at": "2026-12-18T09:56:04Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T09:56:04Z",
+        "end_utc": null,
+        "note": "single pass; end time not recorded"
+      },
+      "sample_n": {
+        "deep_archive_per_provider": 6,
+        "get_logs": null,
+        "chain_coverage_per_cell": 1
+      },
+      "vantage": "single"
+    },
+    "multichain_matrix": {
+      "observed_at": "2026-12-18T09:56:04Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T09:56:04Z",
+        "end_utc": null,
+        "note": "single pass; end time not recorded"
+      },
+      "sample_n": 1,
+      "vantage": "single",
+      "catalog_note": "Restricted to the objective multichain_catalog in config/workloads.json; cells for chains outside the catalog were dropped. Chains or endpoints added to the catalog after this pass (e.g. avalanche, zksync, linea, scroll, solana) are not measured in this preview and stay absent (never counted) until the next live run."
+    },
+    "short_window_reliability": {
+      "observed_at": "2026-12-18T10:00:13Z",
+      "measurement_window": {
+        "start_utc": "2026-12-18T09:59:33Z",
+        "end_utc": "2026-12-18T10:00:13Z"
+      },
+      "window_secs": 40,
+      "sample_n": 40,
+      "vantage": "single"
+    },
+    "probes_status": {
+      "observed_at": null,
+      "note": "Planned fleet; no heartbeat received yet."
+    },
+    "pricing_usd_per_1m_cu": {
+      "observed_at": null,
+      "note": "Reference list prices, not a measurement."
+    }
+  },
+  "cities": [
+    {
+      "continent": "EU",
+      "country": "DE",
+      "city": "Frankfurt",
+      "cf_pop": "FRA",
+      "ping_min_ms": 1.0,
+      "tcp_p50_ms": 2,
+      "tls_p50_ms": 10,
+      "opt_fb_p50_ms": 13,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 12,
+        "p50": 13,
+        "p95": 14,
+        "max": 16
+      },
+      "flags": []
+    },
+    {
+      "continent": "EU",
+      "country": "FR",
+      "city": "Paris",
+      "cf_pop": "CDG",
+      "ping_min_ms": 1.0,
+      "tcp_p50_ms": 3,
+      "tls_p50_ms": 14,
+      "opt_fb_p50_ms": 25,
+      "opt_fb_stats": {
+        "count": 3,
+        "min": 25,
+        "p50": 25,
+        "p95": 30,
+        "max": 30
+      },
+      "flags": []
+    },
+    {
+      "continent": "EU",
+      "country": "GB",
+      "city": "London",
+      "cf_pop": "LHR",
+      "ping_min_ms": 1.3,
+      "tcp_p50_ms": 2,
+      "tls_p50_ms": 13,
+      "opt_fb_p50_ms": 32,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 27,
+        "p50": 32,
+        "p95": 36,
+        "max": 61
+      },
+      "flags": []
+    },
+    {
+      "continent": "NA",
+      "country": "US",
+      "city": "Ashburn",
+      "cf_pop": "IAD",
+      "ping_min_ms": 0.8,
+      "tcp_p50_ms": 1,
+      "tls_p50_ms": 12,
+      "opt_fb_p50_ms": 118,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 114,
+        "p50": 118,
+        "p95": 125,
+        "max": 132
+      },
+      "flags": []
+    },
+    {
+      "continent": "NA",
+      "country": "US",
+      "city": "San Jose",
+      "cf_pop": "SJC",
+      "ping_min_ms": 0.9,
+      "tcp_p50_ms": 1,
+      "tls_p50_ms": 19,
+      "opt_fb_p50_ms": 192,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 177,
+        "p50": 192,
+        "p95": 197,
+        "max": 200
+      },
+      "flags": []
+    },
+    {
+      "continent": "AS",
+      "country": "SG",
+      "city": "Singapore",
+      "cf_pop": "SIN",
+      "ping_min_ms": 1.1,
+      "tcp_p50_ms": 2,
+      "tls_p50_ms": 14,
+      "opt_fb_p50_ms": 193,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 188,
+        "p50": 193,
+        "p95": 201,
+        "max": 206
+      },
+      "flags": []
+    },
+    {
+      "continent": "AS",
+      "country": "JP",
+      "city": "Tokyo",
+      "cf_pop": "NRT",
+      "ping_min_ms": 1.2,
+      "tcp_p50_ms": 2,
+      "tls_p50_ms": 15,
+      "opt_fb_p50_ms": 267,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 260,
+        "p50": 267,
+        "p95": 274,
+        "max": 280
+      },
+      "flags": []
+    },
+    {
+      "continent": "AS",
+      "country": "KR",
+      "city": "Seoul",
+      "cf_pop": "ICN",
+      "ping_min_ms": 1.5,
+      "tcp_p50_ms": 3,
+      "tls_p50_ms": 16,
+      "opt_fb_p50_ms": 240,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 234,
+        "p50": 240,
+        "p95": 249,
+        "max": 255
+      },
+      "flags": []
+    },
+    {
+      "continent": "OC",
+      "country": "AU",
+      "city": "Sydney",
+      "cf_pop": "SYD",
+      "ping_min_ms": 1.4,
+      "tcp_p50_ms": 1,
+      "tls_p50_ms": 13,
+      "opt_fb_p50_ms": 334,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 315,
+        "p50": 334,
+        "p95": 377,
+        "max": 1035
+      },
+      "flags": []
+    },
+    {
+      "continent": "SA",
+      "country": "BR",
+      "city": "Sao Paulo",
+      "cf_pop": "GRU",
+      "ping_min_ms": 1.0,
+      "tcp_p50_ms": 1,
+      "tls_p50_ms": 11,
+      "opt_fb_p50_ms": 179,
+      "opt_fb_stats": {
+        "count": 6,
+        "min": 177,
+        "p50": 179,
+        "p95": 180,
+        "max": 182
+      },
+      "flags": []
+    }
+  ],
+  "competitor_8hub_post_p50_ms": {
+    "Frankfurt": {
+      "QuickNode": 6,
+      "dRPC": 24,
+      "Alchemy": 28,
+      "Ankr": 18,
+      "PublicNode": 16,
+      "Tenderly": 14,
+      "BlockVectra": 17
+    },
+    "Newark": {
+      "QuickNode": 8,
+      "dRPC": 19,
+      "Alchemy": 14,
+      "Ankr": 21,
+      "PublicNode": 22,
+      "Tenderly": 16,
+      "BlockVectra": 118
+    },
+    "San Jose": {
+      "QuickNode": 22,
+      "dRPC": 27,
+      "Alchemy": 17,
+      "Ankr": 64,
+      "PublicNode": 90,
+      "Tenderly": 74,
+      "BlockVectra": 192
+    },
+    "Singapore": {
+      "QuickNode": 9,
+      "dRPC": 24,
+      "Alchemy": 18,
+      "Ankr": 15,
+      "PublicNode": 175,
+      "Tenderly": 255,
+      "BlockVectra": 187
+    },
+    "Tokyo": {
+      "QuickNode": 11,
+      "dRPC": 22,
+      "Alchemy": 16,
+      "Ankr": 77,
+      "PublicNode": 32,
+      "Tenderly": 174,
+      "BlockVectra": 267
+    },
+    "Seoul": {
+      "QuickNode": 18,
+      "dRPC": 31,
+      "Alchemy": 24,
+      "Ankr": 68,
+      "PublicNode": 49,
+      "Tenderly": 188,
+      "BlockVectra": 240
+    },
+    "Sydney": {
+      "QuickNode": 89,
+      "dRPC": 101,
+      "Alchemy": 94,
+      "Ankr": 89,
+      "PublicNode": 108,
+      "Tenderly": 218,
+      "BlockVectra": 334
+    },
+    "Sao Paulo": {
+      "QuickNode": 114,
+      "dRPC": 124,
+      "Alchemy": 124,
+      "Ankr": 110,
+      "PublicNode": 122,
+      "Tenderly": 118,
+      "BlockVectra": 179
+    }
+  },
+  "post_p50_ms": {
+    "eu_vantage": {
+      "BlockVectra": {
+        "eth_blockNumber": 17.3,
+        "latestBlock": 18.2,
+        "eth_getBalance": 18.9,
+        "eth_call": 21.5
+      },
+      "QuickNode": {
+        "eth_blockNumber": 5.7,
+        "latestBlock": 5.9,
+        "eth_getBalance": 6.4,
+        "eth_call": 6.0
+      },
+      "dRPC": {
+        "eth_blockNumber": 23.9,
+        "latestBlock": 39.2,
+        "eth_getBalance": 40.3,
+        "eth_call": null
+      },
+      "PublicNode": {
+        "eth_blockNumber": 16.3,
+        "latestBlock": 20.2,
+        "eth_getBalance": 19.9,
+        "eth_call": 20.2
+      },
+      "Tenderly": {
+        "eth_blockNumber": 14.2,
+        "latestBlock": 17.5,
+        "eth_getBalance": 13.0,
+        "eth_call": 13.1
+      }
+    },
+    "apac_vantage": {
+      "BlockVectra": {
+        "eth_blockNumber": 187.3,
+        "latestBlock": 209.9,
+        "eth_getBalance": 196.1,
+        "eth_call": 194.7
+      },
+      "QuickNode": {
+        "eth_blockNumber": 8.6,
+        "latestBlock": 7.2,
+        "eth_getBalance": 7.6,
+        "eth_call": 8.8
+      },
+      "dRPC": {
+        "eth_blockNumber": 23.9,
+        "latestBlock": 43.1,
+        "eth_getBalance": 259.1,
+        "eth_call": 183.5
+      },
+      "PublicNode": {
+        "eth_blockNumber": 271.8,
+        "latestBlock": 179.8,
+        "eth_getBalance": 182.2,
+        "eth_call": 184.9
+      },
+      "Tenderly": {
+        "eth_blockNumber": 255.2,
+        "latestBlock": 261.7,
+        "eth_getBalance": 255.0,
+        "eth_call": 245.2
+      }
+    }
+  },
+  "freshness_race_eu": {
+    "observed_at": "2026-12-18T06:02:02Z",
+    "measurement_window": {
+      "start_utc": "2026-12-18T05:54:23Z",
+      "end_utc": "2026-12-18T06:02:02Z"
+    },
+    "sample_n": 3,
+    "eth_mainnet_samples": [
+      {
+        "block": 26655273,
+        "slot_timestamp": 1797573263,
+        "leader": "PublicNode",
+        "deltas_ms": {
+          "PublicNode": 0,
+          "QuickNode": 9,
+          "Tenderly": 10,
+          "BlockVectra": 2060
+        }
+      },
+      {
+        "block": 26655274,
+        "slot_timestamp": 1797573275,
+        "leader": "Tenderly",
+        "deltas_ms": {
+          "Tenderly": 0,
+          "QuickNode": 7,
+          "PublicNode": 7,
+          "BlockVectra": 2950,
+          "dRPC": 3862
+        }
+      },
+      {
+        "block": 26655311,
+        "slot_timestamp": 1797573719,
+        "leader": "QuickNode",
+        "deltas_ms": {
+          "QuickNode": 0,
+          "BlockVectra": 2844
+        }
+      }
+    ]
+  },
+  "provenance": {
+    "collection_mode": "baseline_preview: single-vantage preview snapshot, not live 8-city multi-cloud telemetry",
+    "competitor_8hub_post_p50_ms": "measured 2026-12-18T05:43Z via third-party multi-city POST probes (US-East hub labelled Newark to match probe_regions)",
+    "post_p50_ms": "measured 2026-12-18T05:43Z from EU and APAC vantages (HTTP/2 keep-alive POST)",
+    "freshness_race_eu": "measured 2026-12-18T05:54:23Z..06:02:02Z EU vantage head race (3 blocks; slot timestamps verified on-chain)",
+    "real_workload": "measured 2026-12-18T09:56:04Z single-vantage public endpoints (collector/rpcvitals_probe.py real-workload)",
+    "multichain_matrix": "measured 2026-12-18T09:56:04Z eth_chainId-verified head probe per configured public endpoint; restricted to the objective multichain_catalog",
+    "short_window_reliability": "short-window bootstrap 2026-12-18T09:59:33Z..10:00:13Z, single vantage, 40 samples over 40 s (1 req/s, fresh TLS per request); NOT a 24h reliability figure. The 24h rolling aggregator replaces it once the probe fleet reports.",
+    "probes_status": "planned third-party multi-cloud fleet; status stays pending until the first signed heartbeat",
+    "pricing_usd_per_1m_cu": "unverified list-price references from config/workloads.json pricing_catalog (PR-correctable)"
+  },
+  "probes_status": [
+    {
+      "region_id": "eu-fra",
+      "city": "Frankfurt",
+      "country": "DE",
+      "continent": "EU",
+      "cloud": "DigitalOcean",
+      "region": "fra1",
+      "asn": "AS14061",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "na-ewr",
+      "city": "Newark",
+      "country": "US",
+      "continent": "NA",
+      "cloud": "Vultr",
+      "region": "ewr",
+      "asn": "AS20473",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "na-sjc",
+      "city": "San Jose",
+      "country": "US",
+      "continent": "NA",
+      "cloud": "Vultr",
+      "region": "sjc",
+      "asn": "AS20473",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "ap-sin",
+      "city": "Singapore",
+      "country": "SG",
+      "continent": "AS",
+      "cloud": "DigitalOcean",
+      "region": "sgp1",
+      "asn": "AS14061",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "ap-nrt",
+      "city": "Tokyo",
+      "country": "JP",
+      "continent": "AS",
+      "cloud": "Vultr",
+      "region": "nrt",
+      "asn": "AS20473",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "ap-sel",
+      "city": "Seoul",
+      "country": "KR",
+      "continent": "AS",
+      "cloud": "Vultr",
+      "region": "icn",
+      "asn": "AS20473",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "oc-syd",
+      "city": "Sydney",
+      "country": "AU",
+      "continent": "OC",
+      "cloud": "DigitalOcean",
+      "region": "syd1",
+      "asn": "AS14061",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    },
+    {
+      "region_id": "sa-gru",
+      "city": "Sao Paulo",
+      "country": "BR",
+      "continent": "SA",
+      "cloud": "Vultr",
+      "region": "gru",
+      "asn": "AS20473",
+      "last_heartbeat_utc": null,
+      "ntp_drift_ms": null,
+      "status": "pending"
+    }
+  ],
+  "real_workload": {
+    "observed_at": "2026-12-18T09:56:04Z",
+    "sample_n": {
+      "deep_archive_per_provider": 6,
+      "get_logs": null,
+      "chain_coverage_per_cell": 1
+    },
+    "deep_archive": {
+      "Alchemy": {
+        "success_pct": null,
+        "oldest_block": null,
+        "samples": 6,
+        "p50_ms": null,
+        "endpoint_kind": "demo",
+        "scored": false,
+        "note": "Demo key path (/v2/demo) answered HTTP 429 to anonymous calls; reflects demo-key rate limiting, not the vendor's production product. Not scored."
+      },
+      "BlockVectra": {
+        "success_pct": 0.0,
+        "oldest_block": null,
+        "samples": 6,
+        "p50_ms": null,
+        "endpoint_kind": "product"
+      },
+      "dRPC": {
+        "success_pct": 100.0,
+        "oldest_block": 65536,
+        "samples": 6,
+        "p50_ms": 250.3,
+        "endpoint_kind": "product"
+      },
+      "PublicNode": {
+        "success_pct": 0.0,
+        "oldest_block": null,
+        "samples": 6,
+        "p50_ms": null,
+        "endpoint_kind": "product"
+      },
+      "QuickNode": {
+        "success_pct": 83.3,
+        "oldest_block": 65536,
+        "samples": 6,
+        "p50_ms": 60.1,
+        "endpoint_kind": "demo",
+        "note": "Vendor documentation demo endpoint; reference only, not ranked as the vendor's production Public product."
+      },
+      "Tenderly": {
+        "success_pct": 100.0,
+        "oldest_block": 65536,
+        "samples": 6,
+        "p50_ms": 287.2,
+        "endpoint_kind": "product"
+      }
+    },
+    "get_logs": {
+      "Alchemy": {
+        "max_block_span": null,
+        "backfill_1m_seconds": null,
+        "backfill_1m_usd": null,
+        "requests_1m": null,
+        "endpoint_kind": "demo"
+      },
+      "BlockVectra": {
+        "max_block_span": null,
+        "backfill_1m_seconds": null,
+        "backfill_1m_usd": null,
+        "requests_1m": null,
+        "endpoint_kind": "product"
+      },
+      "dRPC": {
+        "max_block_span": 100,
+        "backfill_1m_seconds": 57709.0,
+        "backfill_1m_usd": 0.225,
+        "requests_1m": 10000,
+        "endpoint_kind": "product"
+      },
+      "PublicNode": {
+        "max_block_span": null,
+        "backfill_1m_seconds": null,
+        "backfill_1m_usd": null,
+        "requests_1m": null,
+        "endpoint_kind": "product"
+      },
+      "QuickNode": {
+        "max_block_span": null,
+        "backfill_1m_seconds": null,
+        "backfill_1m_usd": null,
+        "requests_1m": null,
+        "endpoint_kind": "demo"
+      },
+      "Tenderly": {
+        "max_block_span": 1000,
+        "backfill_1m_seconds": 24688.1,
+        "backfill_1m_usd": null,
+        "requests_1m": 1000,
+        "endpoint_kind": "product"
+      }
+    },
+    "chain_coverage": {
+      "dRPC": {
+        "eth": true,
+        "base": true,
+        "polygon": true,
+        "arbitrum": true,
+        "optimism": true
+      },
+      "BlockVectra": {
+        "eth": true,
+        "base": true,
+        "bsc": true,
+        "polygon": true
+      },
+      "PublicNode": {
+        "eth": true,
+        "base": true,
+        "bsc": true,
+        "polygon": true,
+        "arbitrum": true,
+        "optimism": true
+      },
+      "Tenderly": {
+        "eth": true,
+        "base": true,
+        "polygon": true,
+        "arbitrum": true,
+        "optimism": true
+      },
+      "QuickNode": {
+        "eth": true
+      }
+    }
+  },
+  "multichain_matrix": {
+    "eth": {
+      "dRPC": 87.3,
+      "BlockVectra": 378.3,
+      "PublicNode": 276.6,
+      "Tenderly": 277.2,
+      "QuickNode": 65.7
+    },
+    "base": {
+      "dRPC": 83.8,
+      "BlockVectra": 349.6,
+      "PublicNode": 226.7,
+      "Tenderly": 281.2
+    },
+    "bsc": {
+      "BlockVectra": 299.4,
+      "PublicNode": 234.4
+    },
+    "polygon": {
+      "dRPC": 67.7,
+      "BlockVectra": 291.7,
+      "PublicNode": 239.1,
+      "Tenderly": 298.3
+    },
+    "arbitrum": {
+      "dRPC": 79.5,
+      "PublicNode": 230.0,
+      "Tenderly": 292.6
+    },
+    "optimism": {
+      "dRPC": 74.8,
+      "PublicNode": 223.2,
+      "Tenderly": 283.7
+    }
+  },
+  "short_window_reliability": {
+    "observed_at": "2026-12-18T10:00:13Z",
+    "measurement_window": {
+      "start_utc": "2026-12-18T09:59:33Z",
+      "end_utc": "2026-12-18T10:00:13Z"
+    },
+    "window_secs": 40,
+    "sample_n": 40,
+    "cadence": "1 req/s, fresh TLS per request",
+    "vantage": "single",
+    "note": "Short-window bootstrap sample; never presented as 24h Reliability.",
+    "providers": {
+      "Alchemy": {
+        "samples": 40,
+        "success_rate": null,
+        "error_rate": null,
+        "p50_ms": null,
+        "p99_ms": null,
+        "jitter_p99_p50": null,
+        "error_breakdown": {
+          "http_429": 40
+        },
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "demo",
+        "scored": false,
+        "note": "Demo key path (/v2/demo) answered HTTP 429 to anonymous calls; reflects demo-key rate limiting, not the vendor's production product. Not scored."
+      },
+      "BlockVectra": {
+        "samples": 40,
+        "success_rate": 1.0,
+        "error_rate": 0.0,
+        "p50_ms": 244.5,
+        "p99_ms": 1413.6,
+        "jitter_p99_p50": 5.78,
+        "error_breakdown": {},
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "product"
+      },
+      "dRPC": {
+        "samples": 40,
+        "success_rate": 1.0,
+        "error_rate": 0.0,
+        "p50_ms": 54.4,
+        "p99_ms": 1227.5,
+        "jitter_p99_p50": 22.56,
+        "error_breakdown": {},
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "product"
+      },
+      "PublicNode": {
+        "samples": 40,
+        "success_rate": 1.0,
+        "error_rate": 0.0,
+        "p50_ms": 257.1,
+        "p99_ms": 2286.5,
+        "jitter_p99_p50": 8.89,
+        "error_breakdown": {},
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "product"
+      },
+      "QuickNode": {
+        "samples": 40,
+        "success_rate": 1.0,
+        "error_rate": 0.0,
+        "p50_ms": 47.2,
+        "p99_ms": 1157.6,
+        "jitter_p99_p50": 24.5,
+        "error_breakdown": {},
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "demo",
+        "note": "Vendor documentation demo endpoint; reference only, not ranked as the vendor's production Public product."
+      },
+      "Tenderly": {
+        "samples": 40,
+        "success_rate": 1.0,
+        "error_rate": 0.0,
+        "p50_ms": 289.2,
+        "p99_ms": 1340.6,
+        "jitter_p99_p50": 4.64,
+        "error_breakdown": {},
+        "ws_disconnects_per_hour": null,
+        "endpoint_kind": "product"
+      }
+    }
+  },
+  "pricing_usd_per_1m_cu": {
+    "Alchemy": 0.45,
+    "Ankr": 0.1,
+    "BlockVectra": null,
+    "dRPC": 0.3,
+    "Infura": 0.11,
+    "PublicNode": 0.0,
+    "QuickNode": 0.5,
+    "Tenderly": null
+  }
+}

@@ -1,0 +1,59 @@
+name: Add or update an RPC provider
+description: Request inclusion of a new RPC provider or update an existing endpoint entry.
+title: "[provider] <provider name>: add / update"
+labels: ["provider", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        RPCVitals benchmarks every provider by the same rules, from the same eight third-party cloud probes.
+        Inclusion is never paid for and never ordered by commercial relationships.
+        **Never paste API keys here.** Paid-tier test keys go privately to `submit@rpcvitals.com`.
+  - type: input
+    id: provider
+    attributes:
+      label: Provider name
+      placeholder: Example RPC Co.
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - Public / Free (keyless endpoint)
+        - Production / Paid (key sent privately to submit@rpcvitals.com)
+    validations:
+      required: true
+  - type: textarea
+    id: endpoints
+    attributes:
+      label: Public endpoints (keyless only)
+      description: Full JSON-RPC URLs per chain. Do not submit URLs that only work with an embedded key or project id.
+      placeholder: |
+        eth: https://eth.example.com/rpc
+        base: https://base.example.com/rpc
+    validations:
+      required: true
+  - type: checkboxes
+    id: capabilities
+    attributes:
+      label: Claimed capabilities (each is verified by probes, not by this form)
+      options:
+        - label: WebSocket
+        - label: Full History
+        - label: 1,000-block getLogs
+        - label: Data API
+  - type: input
+    id: pricing
+    attributes:
+      label: Public price reference ($ per 1M requests / CU) with a link to the official pricing page
+  - type: checkboxes
+    id: attest
+    attributes:
+      label: Fair-play attestation
+      options:
+        - label: The endpoints serve the same infrastructure as regular customers (no benchmark-only routing).
+          required: true
+        - label: I understand results are published as measured, including unfavourable ones.
+          required: true

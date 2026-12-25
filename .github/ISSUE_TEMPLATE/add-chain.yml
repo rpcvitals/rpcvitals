@@ -1,0 +1,26 @@
+name: Request New Chain or Probe Hub
+description: Propose adding a mainnet chain to config/workloads.json or a new third-party public-cloud probe hub.
+title: "chain/hub: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: target
+    attributes:
+      label: Chain Name (with chainId / genesis hash) or Cloud Hub City
+      placeholder: e.g. Gnosis (0x64) or London (eu-lon)
+    validations:
+      required: true
+  - type: textarea
+    id: metrics
+    attributes:
+      label: Objective Justification
+      description: Reference public DeFi TVL, daily transaction activity, or geographic latency coverage gap.
+    validations:
+      required: true
+  - type: input
+    id: affiliation
+    attributes:
+      label: Affiliation Disclosure
+      placeholder: Independent developer / Chain foundation / RPC provider
+    validations:
+      required: true

@@ -1,0 +1,19 @@
+name = "rpcvitals-cron-trigger"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[triggers]
+crons = ["17 */2 * * *"]
+
+[vars]
+# Override GH_OWNER at deploy time via: --var GH_OWNER:<your-github-org>
+GH_OWNER = "CHANGE_ME"
+GH_REPO = "rpcvitals"
+GH_WORKFLOW_FILE = "live-refresh.yml"
+GH_REF = "main"
+MIN_INTERVAL_MINUTES = "90"
+
+[observability]
+enabled = true

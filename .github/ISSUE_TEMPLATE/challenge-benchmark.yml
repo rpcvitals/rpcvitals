@@ -1,0 +1,62 @@
+name: Challenge a benchmark result
+description: Dispute a measurement with reproducible evidence. Every provider gets the same review process.
+title: "[challenge] <provider> / <metric> / <region>"
+labels: ["challenge", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        RPCVitals reviews challenges publicly with the same rules for every provider.
+        Please attach reproducible evidence: the `Verify` command output, raw `.jsonl` samples or probe logs.
+        **Redact all API keys, tokens and personal data before posting.**
+  - type: input
+    id: provider
+    attributes:
+      label: Provider
+    validations:
+      required: true
+  - type: dropdown
+    id: metric
+    attributes:
+      label: Disputed metric
+      options:
+        - Global E2E Latency (P50 / P95 / P99)
+        - Block Freshness
+        - Total Data Freshness
+        - Method Consistency
+        - Reliability & WS
+        - Efficiency & Value
+        - Tier classification (Paid vs Public)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: region
+    attributes:
+      label: Probe region(s) and published timestamp (UTC)
+      placeholder: ap-sel, 2026-12-18T10:05:00Z
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Reproducible evidence
+      description: Exact commands, raw output and the vantage point they were run from.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result and reasoning
+    validations:
+      required: true
+  - type: checkboxes
+    id: attest
+    attributes:
+      label: Attestation
+      options:
+        - label: I removed every API key, token and personal email from this report.
+          required: true
+        - label: I disclose any affiliation with the provider concerned in the description above.
+          required: true

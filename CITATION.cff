@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you cite RPCVitals benchmark data, pricing matrices, or methodology, please cite it using the metadata below."
+type: dataset
+title: "RPCVitals: Independent Global Web3 RPC Latency, Freshness, Real-Workload & Pricing Benchmark"
+authors:
+  - name: "RPCVitals Maintainers"
+repository-code: "https://github.com/rpcvitals/rpcvitals"
+url: "https://rpcvitals.com"
+license: CC-BY-4.0
+keywords:
+  - web3
+  - rpc
+  - ethereum
+  - blockchain
+  - benchmarks
+  - latency
+  - observability
+contact:
+  - email: "ops@rpcvitals.com"
+    name: "RPCVitals Maintainers"

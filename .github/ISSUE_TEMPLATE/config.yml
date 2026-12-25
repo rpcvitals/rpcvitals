@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Live Global Dashboard
+    url: https://rpcvitals.com/
+    about: Inspect real-time 6-dim RPC rankings, hub latencies, and freshness races.
+  - name: Pricing & Monthly TCO Panorama
+    url: https://rpcvitals.com/pricing/
+    about: Compare effective $/1M requests and 15-method CU schedules across providers.
+  - name: Methodology & Neutrality Rules (NR-01..NR-08)
+    url: https://rpcvitals.com/methodology/
+    about: Read open scoring formulas, probe disclosure, and verification commands.
+  - name: Security Disclosure (Private)
+    url: https://github.com/rpcvitals/rpcvitals/blob/main/SECURITY.md
+    about: Report vulnerabilities privately to ops@rpcvitals.com (never in a public issue).

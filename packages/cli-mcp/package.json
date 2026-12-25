@@ -1,0 +1,36 @@
+{
+  "name": "@rpcvitals/cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency read-only CLI and MCP server (stdio) for the independent RPCVitals Web3 RPC benchmark.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "rpcvitals": "./bin/rpcvitals.mjs",
+    "rpcvitals-mcp": "./bin/rpcvitals-mcp.mjs"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "keywords": [
+    "rpc",
+    "web3",
+    "benchmark",
+    "leaderboard",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "homepage": "https://rpcvitals.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rpcvitals/rpcvitals",
+    "directory": "packages/cli-mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/rpcvitals/rpcvitals/issues"
+  },
+  "dependencies": {}
+}

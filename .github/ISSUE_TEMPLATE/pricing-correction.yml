@@ -1,0 +1,33 @@
+name: Pricing or CU Weight Correction
+description: Propose a verifiable update to published list prices, CU multipliers, or free-tier limits in config/workloads.json.
+title: "pricing(<provider>): "
+labels: ["pricing", "data-update"]
+body:
+  - type: input
+    id: provider
+    attributes:
+      label: RPC Provider Name
+      placeholder: e.g. Alchemy, dRPC, QuickNode
+    validations:
+      required: true
+  - type: input
+    id: pricing_url
+    attributes:
+      label: Official Public Pricing Page URL
+      placeholder: https://...
+    validations:
+      required: true
+  - type: textarea
+    id: changes
+    attributes:
+      label: Fields to Update (config/workloads.json)
+      description: List exact per-method CU/credit weights, $/1M unit rate, free allowance, or rate limits with source references.
+    validations:
+      required: true
+  - type: input
+    id: affiliation
+    attributes:
+      label: Affiliation Disclosure
+      placeholder: Independent developer / Official representative of <provider>
+    validations:
+      required: true

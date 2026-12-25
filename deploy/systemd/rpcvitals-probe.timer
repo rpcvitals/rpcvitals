@@ -1,0 +1,12 @@
+# Every 60s probe cadence (paced JSON-RPC POST + freshness sampling).
+[Unit]
+Description=RPCVitals probe cadence (env=rpcvitals-prod)
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Unit=rpcvitals-probe.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,36 @@
+{
+  "title": "RPCVitals: Independent Global Web3 RPC Benchmark & Pricing Snapshots",
+  "upload_type": "dataset",
+  "description": "Open, reproducible, third-party multi-cloud Web3 RPC latency, head-freshness, real-workload (deep archive & eth_getLogs backfill), and normalized pricing snapshots. Every provider is measured and scored under identical public rules (NR-01..NR-08) with strict Paid vs Public tier isolation.",
+  "creators": [
+    {
+      "name": "RPCVitals Maintainers",
+      "affiliation": "RPCVitals"
+    }
+  ],
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "language": "eng",
+  "keywords": [
+    "web3",
+    "rpc",
+    "ethereum",
+    "blockchain",
+    "benchmarks",
+    "latency",
+    "observability",
+    "pricing"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://rpcvitals.com",
+      "relation": "isSupplementTo",
+      "resource_type": "dataset"
+    },
+    {
+      "identifier": "https://github.com/rpcvitals/rpcvitals",
+      "relation": "isDerivedFrom",
+      "resource_type": "software"
+    }
+  ]
+}

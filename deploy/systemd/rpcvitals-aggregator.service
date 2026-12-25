@@ -1,0 +1,61 @@
+# RPCVitals aggregator: one deterministic pipeline per run (bootstrap-aggregator.sh run):
+#   pull probe .jsonl -> /var/lib/rpcvitals/ingest
+#   aggregator/run_aggregator.py --db /var/lib/rpcvitals/rpcvitals.sqlite3 --ingest-dir /var/lib/rpcvitals/ingest
+#     --out-dir /var/lib/rpcvitals/snapshots --build-out /var/lib/rpcvitals/dist --env rpcvitals-prod
+#   publish-pages.sh (neutrality gate -> Pages deploy of dist/ + functions/ (hosted /mcp) -> R2 evidence_public.jsonl only)
+# Monitoring label: env=rpcvitals-prod (journald field ENV, process env RPCVITALS_ENV).
+[Unit]
+Description=RPCVitals aggregate and publish (env=rpcvitals-prod)
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target chrony.service
+
+[Service]
+Type=oneshot
+User=rpcvitals
+Group=rpcvitals
+WorkingDirectory=/opt/rpcvitals
+EnvironmentFile=-/etc/rpcvitals/secrets.env
+EnvironmentFile=-/etc/rpcvitals/aggregator.env
+Environment=RPCVITALS_ENV=rpcvitals-prod RPCVITALS_HOME=/opt/rpcvitals RPCVITALS_STATE=/var/lib/rpcvitals
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/rpcvitals XDG_CONFIG_HOME=/var/lib/rpcvitals/.config
+Environment=WRANGLER_SEND_METRICS=false NODE_OPTIONS=--max-old-space-size=80
+# Official Node >= 22.19.0 tarball (bootstrap-aggregator.sh install); Debian apt Node 18 is never on PATH first.
+Environment=PATH=/usr/local/lib/rpcvitals-node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+LogExtraFields=ENV=rpcvitals-prod
+SyslogIdentifier=rpcvitals-aggregator
+# Disk guard: warn at 80%, skip the run at >=95% (ExecCondition exit 1 = skip, not failure).
+ExecCondition=/opt/rpcvitals/deploy/scripts/bootstrap-aggregator.sh guard
+ExecStart=/opt/rpcvitals/deploy/scripts/bootstrap-aggregator.sh run
+TimeoutStartSec=240s
+StateDirectory=rpcvitals
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+RestrictRealtime=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/var/lib/rpcvitals
+TasksMax=64
+KillMode=control-group
+# MemoryDenyWriteExecute omitted: node/wrangler needs a JIT.
+UMask=0077
+MemoryMax=128M
+CPUWeight=100

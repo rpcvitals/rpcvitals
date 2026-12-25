@@ -1,0 +1,55 @@
+# RPCVitals third-party probe: real JSON-RPC POST sampling, push-only upload to the private ingest bucket.
+# Each run (bootstrap-probe.sh run) executes exactly one deterministic daemon round:
+#   collector/probe_daemon.py --region-id "$PROBE_REGION_ID" --config "$CONFIG_PATH"
+#     --sink-dir /var/lib/rpcvitals/outbox --env rpcvitals-prod --once [--sink-url https://...]
+# then uploads <outbox>/*.jsonl as <region-id>/<file>.jsonl for the aggregator pull.
+# Monitoring label: env=rpcvitals-prod (journald field ENV, process env RPCVITALS_ENV).
+[Unit]
+Description=RPCVitals probe run (env=rpcvitals-prod)
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target chrony.service
+
+[Service]
+Type=oneshot
+User=rpcvitals
+Group=rpcvitals
+WorkingDirectory=/opt/rpcvitals
+EnvironmentFile=-/etc/rpcvitals/secrets.env
+Environment=RPCVITALS_ENV=rpcvitals-prod RPCVITALS_HOME=/opt/rpcvitals RPCVITALS_STATE=/var/lib/rpcvitals
+Environment=PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/rpcvitals
+LogExtraFields=ENV=rpcvitals-prod
+SyslogIdentifier=rpcvitals-probe
+ExecStart=/opt/rpcvitals/deploy/scripts/bootstrap-probe.sh run
+TimeoutStartSec=55s
+StateDirectory=rpcvitals
+StateDirectoryMode=0700
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+RestrictRealtime=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+ReadWritePaths=/var/lib/rpcvitals
+TasksMax=64
+KillMode=control-group
+MemoryDenyWriteExecute=true
+UMask=0077
+MemoryMax=128M
+CPUWeight=100

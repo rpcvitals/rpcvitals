@@ -1,0 +1,12 @@
+# Every 5 minutes: re-materialize and publish static artifacts.
+[Unit]
+Description=RPCVitals aggregate/publish cadence (env=rpcvitals-prod)
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=5s
+Persistent=true
+Unit=rpcvitals-aggregator.service
+
+[Install]
+WantedBy=timers.target
