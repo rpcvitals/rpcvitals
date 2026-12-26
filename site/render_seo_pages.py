@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import statistics
 from typing import Any
 
@@ -81,14 +82,17 @@ def _og(lb: dict[str, Any], path: str) -> str:
     return rh.site_cfg(lb)["site_origin"] + path
 def _pre(*lines: str) -> str:
     return f"<pre class='cmd-preview' tabindex='0'><code>{rh.esc(chr(10).join(lines))}</code></pre>"
+_NBSP_UNIT_RE = re.compile(r"(?<=\d) (?=(?:ms|blocks?|hubs?|CU|reqs?|requests?|days?|cities)\b)")
+def _nbsp_units(text: str) -> str:
+    return _NBSP_UNIT_RE.sub("&nbsp;", text)
 def _p(text: str) -> str:
-    return f"<p>{text}</p>"
+    return f"<p>{_nbsp_units(text)}</p>"
 def _ul(items: list[str], cls: str = "") -> str:
     c = f" class='{cls}'" if cls else ""
     return f"<ul{c}>{''.join(f'<li>{i}</li>' for i in items)}</ul>"
 def _faq(items: list[tuple[str, str]], title: str = "Frequently Asked Questions") -> tuple[str, list[dict[str, Any]]]:
     """Visible FAQ + FAQPage mainEntity built from the *same* plain-text strings."""
-    html = "".join(f"<details class='faq-item'><summary>{rh.esc(q)}</summary><p>{rh.esc(a)}</p></details>" for q, a in items)
+    html = "".join(f"<details class='faq-item'><summary>{rh.esc(q)}</summary><p>{_nbsp_units(rh.esc(a))}</p></details>" for q, a in items)
     ld = [{"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in items]
     return f"<section class='faq' id='faq'><h2>{rh.esc(title)}</h2>{html}</section>", ld
 @functools.lru_cache(maxsize=1)

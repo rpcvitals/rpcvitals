@@ -40,8 +40,15 @@ class TestTypographyAndBudget(unittest.TestCase):
             "font-size:0.875em",
             "section > p:not(.note)",
             ".wrap > p:not(.note)",
+            "slashed-zero",
+            "font-variant-ligatures:none",
+            "-webkit-font-smoothing:antialiased",
+            "--body:#c8d6ea",
         ):
             self.assertIn(needle, css)
+        faq_rule = re.search(r"\.faq-item\s*\{[^}]+\}", css)
+        self.assertIsNotNone(faq_rule)
+        self.assertNotIn("border-bottom", faq_rule.group(0))
 
     def test_pricing_only_assets_split_cleanly(self) -> None:
         self.assertNotIn(".pm-tbl", assets.SITE_CSS)
@@ -69,6 +76,11 @@ class TestTypographyAndBudget(unittest.TestCase):
             self.assertEqual(".pm-tbl" in styles[0], expect_pricing, name)
             self.assertEqual("function tcoCalc" in scripts[0], expect_pricing, name)
             self.assertLessEqual(len(gzip.compress(page.encode("utf-8"), 9)), 28 * 1024, name)
+        self.assertIn("10,000&nbsp;blocks", methodology)
+        self.assertEqual(seo._nbsp_units("19.7 ms, 8 hubs, 30 CU"), "19.7&nbsp;ms, 8&nbsp;hubs, 30&nbsp;CU")
+        ld = re.search(r'<script type="application/ld\+json">(.*?)</script>', methodology, re.S)
+        self.assertIsNotNone(ld)
+        self.assertNotIn("&nbsp;", ld.group(1))
 
 
 if __name__ == "__main__":
