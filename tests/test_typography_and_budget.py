@@ -17,6 +17,7 @@ import assets  # noqa: E402
 import render_ai as ai  # noqa: E402
 import render_html as rh  # noqa: E402
 import render_pricing_page as rpp  # noqa: E402
+import render_seo_pages as seo  # noqa: E402
 
 BASELINE = REPO_ROOT / "data" / "baselines" / "2026-12-18-baseline-v1.json"
 
@@ -37,6 +38,8 @@ class TestTypographyAndBudget(unittest.TestCase):
             "h2 + .note",
             ":not(pre) > code",
             "font-size:0.875em",
+            "section > p:not(.note)",
+            ".wrap > p:not(.note)",
         ):
             self.assertIn(needle, css)
 
@@ -53,8 +56,9 @@ class TestTypographyAndBudget(unittest.TestCase):
         csp = ai.content_security_policy()
         home = rh.render_index_html(self.lb)
         pricing = rpp.render_pricing_html(self.lb, rpp._home_pricing_doc(self.lb))
+        methodology = seo.render_methodology_html(self.lb)
 
-        for name, page, expect_pricing in (("index", home, False), ("pricing", pricing, True)):
+        for name, page, expect_pricing in (("index", home, False), ("pricing", pricing, True), ("methodology", methodology, False)):
             styles = re.findall(r"<style>(.*?)</style>", page, re.DOTALL)
             scripts = re.findall(r"<script>(.*?)</script>", page, re.DOTALL)
             self.assertEqual(len(styles), 1, name)
