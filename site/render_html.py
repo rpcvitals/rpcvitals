@@ -692,7 +692,7 @@ def _json_ld(lb: dict[str, Any]) -> dict[str, Any]:
         {"@type": "Dataset", "name": f"{cfg['brand_name']} Global Web3 RPC Latency, Freshness & Real-Workload Leaderboard",
          "description": "Independent multi-region Web3 RPC benchmark: 6-dim composite score, real JSON-RPC POST latency, "
                         "head freshness, reliability and real-workload cost.", "url": o + "/",
-         "dateModified": lb.get("generated_at_utc"), "temporalCoverage": lb.get("snapshot_timestamp_utc"), "isAccessibleForFree": True,
+         "license": cfg.get("data_license_url") or f"{cfg['public_repo_url']}/blob/main/LICENSE", "creator": {"@type": "Organization", "name": cfg["brand_name"], "url": o + "/"}, "dateModified": lb.get("generated_at_utc"), "temporalCoverage": lb.get("snapshot_timestamp_utc"), "isAccessibleForFree": True,
          "distribution": [{"@type": "DataDownload", "encodingFormat": f, "contentUrl": o + u} for f, u in dist]},
         {"@type": "ItemList", "name": f"{cfg['brand_name']} {lb.get('tier', 'public')} tier ranking (6-dim composite, ranked rows only)",
          "itemListOrder": "https://schema.org/ItemListOrderAscending",
@@ -845,7 +845,7 @@ def render_compare_html(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: dict
             f"monthly TCO, 6-dim score and {n_hubs}-city latency.")
     dataset = (seo._dataset(lb, f"{na_} vs {nb} RPC benchmark", desc, cj["html_url"],
                             (("application/json", cj["api_url"]), ("text/markdown", cj["markdown_url"])))
-               if seo and hasattr(seo, "_dataset") else {"@type": "Dataset", "name": f"{na_} vs {nb} RPC benchmark", "url": o + cj["html_url"]})
+               if seo and hasattr(seo, "_dataset") else {"@type": "Dataset", "name": f"{na_} vs {nb} RPC benchmark", "description": desc, "url": o + cj["html_url"], "license": cfg.get("data_license_url") or f"{cfg['public_repo_url']}/blob/main/LICENSE", "creator": {"@type": "Organization", "name": cfg["brand_name"], "url": o + "/"}})
     extra_ld = (dataset, seo.compare_faq_ld(lb, prov_a, prov_b, cj)) if seo and hasattr(seo, "compare_faq_ld") else (dataset,)
     ld = _ld_page(lb, f"{na_} vs {nb}", cj["html_url"], desc, [("Leaderboard", "/"), ("Compare", "/compare/"), (f"{na_} vs {nb}", cj["html_url"])], extra_ld)
     title = f"{na_} vs {nb} RPC Pricing & Cost per 1M — {cfg['brand_name']}" if pricing_only else f"{na_} vs {nb} RPC Benchmark — {cfg['brand_name']}"

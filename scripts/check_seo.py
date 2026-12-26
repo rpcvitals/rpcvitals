@@ -190,6 +190,43 @@ def ldjson_ok(block: str) -> bool:
                                for n in nodes)
 
 
+def _walk_datasets(obj: object) -> list[dict]:
+    out: list[dict] = []
+    if isinstance(obj, dict):
+        kind = obj.get("@type")
+        if kind == "Dataset" or (isinstance(kind, list) and "Dataset" in kind):
+            out.append(obj)
+        for v in obj.values():
+            out.extend(_walk_datasets(v))
+    elif isinstance(obj, list):
+        for v in obj:
+            out.extend(_walk_datasets(v))
+    return out
+
+
+def _creator_ok(creator: object) -> bool:
+    items = creator if isinstance(creator, list) else ([creator] if isinstance(creator, dict) else [])
+    return any(isinstance(c, dict) and ((isinstance(c.get("name"), str) and c["name"].strip())
+                                        or (isinstance(c.get("@id"), str) and c["@id"].strip())) for c in items)
+
+
+def check_ldjson_block(block: str, idx: int) -> list[str]:
+    if not ldjson_ok(block):
+        return [f"JSON-LD block #{idx} is invalid JSON or lacks @context and (@type or @graph)"]
+    data = json.loads(block)
+    errors: list[str] = []
+    for ds in _walk_datasets(data):
+        lic = ds.get("license")
+        if not (isinstance(lic, str) and lic.strip().startswith(("https://", "http://"))):
+            errors.append(f"JSON-LD block #{idx} Dataset missing valid URL 'license'")
+        desc = ds.get("description")
+        if not (isinstance(desc, str) and len(desc.strip()) >= 20):
+            errors.append(f"JSON-LD block #{idx} Dataset missing/short 'description'")
+        if not _creator_ok(ds.get("creator")):
+            errors.append(f"JSON-LD block #{idx} Dataset missing 'creator'")
+    return errors
+
+
 def check_page(dist: pathlib.Path, origin: str, rel: str, url: str, raw: bytes, doc: PageParser) -> list[Violation]:
     out: list[Violation] = []
 
@@ -211,8 +248,8 @@ def check_page(dist: pathlib.Path, origin: str, rel: str, url: str, raw: bytes, 
     if not doc.ldjson:
         fail("SEO-06", "no <script type=\"application/ld+json\"> block")
     for i, block in enumerate(doc.ldjson, 1):
-        if not ldjson_ok(block):
-            fail("SEO-06", f"JSON-LD block #{i} is invalid JSON or lacks @context and (@type or @graph)")
+        for detail in check_ldjson_block(block, i):
+            fail("SEO-06", detail)
     for attrs in doc.scripts:
         src = attrs.get("src", "")
         if "/cdn-cgi/" in src:

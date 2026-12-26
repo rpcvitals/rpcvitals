@@ -132,6 +132,41 @@ class SeoGateTest(unittest.TestCase):
         self.write("404.html", "<html><body>404</body></html>")
         self.assertTrue({"SEO-01", "SEO-10"} <= self.run_gate()[1])
 
+    def test_dataset_jsonld_license_description_creator_enforced(self) -> None:
+        base_ds = {
+            "@context": "https://schema.org",
+            "@type": "Dataset",
+            "name": "RPCVitals Fixture Dataset",
+            "description": "Independent multi-region Web3 RPC latency and freshness benchmark dataset.",
+            "license": "https://creativecommons.org/licenses/by/4.0/",
+            "creator": {"@type": "Organization", "name": "RPCVitals", "url": ORIGIN + "/"},
+        }
+        for case, mutate in (
+            ("missing_license", lambda d: d.pop("license")),
+            ("non_url_license", lambda d: d.__setitem__("license", "CC-BY-4.0")),
+            ("missing_creator", lambda d: d.pop("creator")),
+            ("short_description", lambda d: d.__setitem__("description", "Too short")),
+        ):
+            with self.subTest(case=case):
+                ds = dict(base_ds)
+                mutate(ds)
+                self.build({"/": {"head": f'<script type="application/ld+json">{json.dumps(ds)}</script>'}})
+                self.assert_blocked("SEO-06")
+        self.build({"/": {"head": f'<script type="application/ld+json">{json.dumps(base_ds)}</script>'}})
+        self.assertEqual((self.run_gate()[0], self.run_gate()[2]), (0, []))
+
+    def test_render_html_fallback_datasets_include_license_and_creator(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "site"))
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import check_seo as seo_gate  # noqa: E402
+        import render_html as rh  # noqa: E402
+
+        ld = rh._json_ld({"providers": [], "tier": "public", "snapshot_timestamp_utc": "2026-12-26T00:00:00Z"})
+        ds = next(n for n in ld["@graph"] if n.get("@type") == "Dataset")
+        self.assertEqual(ds["license"], "https://creativecommons.org/licenses/by/4.0/")
+        self.assertEqual(ds["creator"]["@type"], "Organization")
+        self.assertEqual(seo_gate.check_ldjson_block(json.dumps(ld), 1), [])
+
     def test_indexnow_dry_run(self) -> None:
         key = "fixture-indexnow-key-0001"
         proc = subprocess.run([sys.executable, str(INDEXNOW), "--dist", str(self.dist), "--host", "rpcvitals.com",
