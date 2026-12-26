@@ -331,7 +331,8 @@ def render_pricing_html(lb: dict[str, Any], pricing_doc: dict[str, Any]) -> str:
             "<span class='meta-item'><a href='/'>&larr; Back to leaderboard</a></span>")
     body = "\n".join([rh._header("Web3 RPC Pricing & Real Cost per 1M Requests", meta), f"<div class='kpis'>{kpis}</div>",
                       intro, s1, s_mat, s2, s3, faq_html])
-    return rh._page(title, desc, PATH, body, ld, lb=lb, og_image=OG, current="/pricing/")
+    return rh._page(title, desc, PATH, body, ld, lb=lb, og_image=OG, current="/pricing/",
+                    extra_css=rh.assets.PRICING_CSS, extra_js=rh.assets.PRICING_JS)
 
 
 def _home_pricing_doc(lb: dict[str, Any], pricing_doc: dict[str, Any] | None = None) -> dict[str, Any]:

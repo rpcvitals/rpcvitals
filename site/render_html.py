@@ -444,7 +444,7 @@ def _footer(cfg: dict[str, str]) -> str:
             f" &middot; machine-readable digest: <a href=\"/llms.txt\">/llms.txt</a>{ai.footer_doi_html(cfg)}</p></footer>")
 
 def _page(title: str, description: str, canonical: str, body: str, json_ld: dict[str, Any] | None = None,
-          noindex: bool = False, *, lb: dict[str, Any] | None = None, og_image: str | None = None, current: str = "") -> str:
+          noindex: bool = False, *, lb: dict[str, Any] | None = None, og_image: str | None = None, current: str = "", extra_css: str = "", extra_js: str = "") -> str:
     lb = lb or {}
     cfg, t, d = site_cfg(lb), esc(title), esc(description)
     url = esc(cfg["site_origin"] + canonical)
@@ -473,8 +473,8 @@ def _page(title: str, description: str, canonical: str, body: str, json_ld: dict
     spec = "" if noindex else f'  <script type="speculationrules">{assets.SPECULATION_RULES}</script>\n'
     return (f'<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n'
             f'  <meta name="viewport" content="width=device-width, initial-scale=1" />\n  <title>{t}</title>\n  {head}\n'
-            f'  <style>{assets.SITE_CSS}</style>\n</head>\n<body>\n  <div class="wrap">\n{_topbar(lb, cfg, current)}\n'
-            f"{_status_pill(lb)}\n{body}\n    {_footer(cfg)}\n  </div>\n{spec}  <script>{assets.SITE_JS}</script>\n</body>\n</html>\n")
+            f'  <style>{assets.SITE_CSS}{extra_css}</style>\n</head>\n<body>\n  <div class="wrap">\n{_topbar(lb, cfg, current)}\n'
+            f"{_status_pill(lb)}\n{body}\n    {_footer(cfg)}\n  </div>\n{spec}  <script>{assets.SITE_JS}{extra_js}</script>\n</body>\n</html>\n")
 
 def _header(title: str, meta: str) -> str:
     return f'    <div class="page-head"><div><h1>{esc(title)}</h1><div class="meta">{meta}</div></div></div>'

@@ -506,8 +506,12 @@ def content_security_policy() -> str:
         from . import assets as a  # type: ignore[no-redef]
     handlers = " ".join(csp_hash(h) for h in getattr(a, "INLINE_HANDLERS", ()))
     spec_hash = f" {csp_hash(spec)}" if (spec := getattr(a, "SPECULATION_RULES", "")) else ""
-    return (f"default-src 'none'; script-src {csp_hash(getattr(a, 'SITE_JS', ''))}{spec_hash} 'unsafe-hashes' {handlers}; "
-            f"style-src {csp_hash(getattr(a, 'SITE_CSS', ''))}; img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
+    base_js, pricing_js = getattr(a, "SITE_JS", ""), getattr(a, "PRICING_JS", "")
+    js_hashes = csp_hash(base_js) + (f" {csp_hash(base_js + pricing_js)}" if pricing_js else "")
+    base_css, pricing_css = getattr(a, "SITE_CSS", ""), getattr(a, "PRICING_CSS", "")
+    css_hashes = csp_hash(base_css) + (f" {csp_hash(base_css + pricing_css)}" if pricing_css else "")
+    return (f"default-src 'none'; script-src {js_hashes}{spec_hash} 'unsafe-hashes' {handlers}; "
+            f"style-src {css_hashes}; img-src 'self' data:; connect-src 'self'; base-uri 'none'; "
             "form-action 'none'; frame-ancestors 'none'; object-src 'none'; upgrade-insecure-requests")
 
 
