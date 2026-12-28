@@ -16,7 +16,7 @@ Independent, open-source, reproducible global Web3 RPC latency, head-freshness, 
 | **Single-Metric Studies** | <https://rpcvitals.com/benchmarks/> | Focused studies: `rpc-cost`, `rpc-free-tier`, `getlogs-latency`, `ws-head-freshness` |
 | **Real-Workload Track** | <https://rpcvitals.com/real-workload/> | Cross-checked Deep Archive verification, `eth_getLogs` max span, and 1M-block backfill |
 | **Head-to-Head Compares** | <https://rpcvitals.com/compare/> | Pairwise benchmark and commercial pricing comparisons |
-| **Methodology & Probes** | <https://rpcvitals.com/methodology/> & <https://rpcvitals.com/status/> | Open scoring anchors, neutrality rules (`NR-01..NR-08`), and live multi-cloud probe telemetry |
+| **Methodology & Probes** | <https://rpcvitals.com/methodology/> & <https://rpcvitals.com/status/> | Open scoring anchors, neutrality rules (`NR-01..NR-08`), and live third-party cloud probe telemetry |
 | **Hosted MCP Server** | <https://rpcvitals.com/mcp> | Zero-auth Streamable HTTP MCP (6 read-only tools + 4 Markdown resources) |
 | **Atomic Citation API** | <https://rpcvitals.com/api/citable.json> | Pre-formatted `headline`, `quote`, `sample_n`, `asOf`, and `CC-BY-4.0` citations |
 | **LLM & Discovery Manifests** | `/llms.txt` · `/openapi.json` · `/.well-known/mcp.json` · `/.well-known/agent.json` | Zero-parse Markdown digests, OpenAPI 3.1.0, MCP manifest, and A2A Agent Card |
@@ -61,6 +61,10 @@ python3 collector/rpcvitals_probe.py real-workload --chain eth --json-out /tmp/r
 ## CLI, Python SDK & MCP
 
 - **Node.js CLI & Local MCP** (`packages/cli-mcp`): see [packages/cli-mcp/README.md](packages/cli-mcp/README.md)
+  ```bash
+  npx -y -p github:rpcvitals/rpcvitals rpcvitals top --limit 10
+  npx -y -p github:rpcvitals/rpcvitals rpcvitals-mcp
+  ```
 - **Zero-Dependency Python SDK** (`packages/python-sdk`): see [packages/python-sdk/README.md](packages/python-sdk/README.md)
 - **Hosted MCP (No Install)**:
   ```bash

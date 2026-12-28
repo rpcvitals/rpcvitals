@@ -11,19 +11,17 @@ Override the API origin with `--base-url <url>` or `RPCVITALS_BASE_URL` (for exa
 
 ## CLI Usage
 
-Because this package exposes two binaries (`rpcvitals` and `rpcvitals-mcp`), invoke it via `npx -p @rpcvitals/cli`:
-
 ```bash
-npx -p @rpcvitals/cli rpcvitals top                              # 6-dim composite leaderboard
-npx -p @rpcvitals/cli rpcvitals top --region Seoul --limit 5     # Sort by single-hub latency
-npx -p @rpcvitals/cli rpcvitals top --tier paid                  # Paid tier view (strictly isolated)
-npx -p @rpcvitals/cli rpcvitals pricing                          # Effective $/1M & 15-method CU matrix
-npx -p @rpcvitals/cli rpcvitals recommend --goal cost --paid-only # Constraint-based ranking
-npx -p @rpcvitals/cli rpcvitals compare alchemy infura           # Canonical A-vs-B comparison
-npx -p @rpcvitals/cli rpcvitals workloads --chain base           # Deep Archive & eth_getLogs track
-npx -p @rpcvitals/cli rpcvitals probes                           # 8-hub third-party probe status
-npx -p @rpcvitals/cli rpcvitals verify drpc                      # Reproducible local curl command
-npx -p @rpcvitals/cli rpcvitals evidence --limit 20              # Redacted raw probe JSONL samples
+npx -y -p github:rpcvitals/rpcvitals rpcvitals top                                    # 6-dim composite leaderboard
+npx -y -p github:rpcvitals/rpcvitals rpcvitals top --region Seoul --limit 5           # Sort by single-hub latency
+npx -y -p github:rpcvitals/rpcvitals rpcvitals top --tier public                      # --tier paid requires a published Paid snapshot
+npx -y -p github:rpcvitals/rpcvitals rpcvitals pricing                                # Effective $/1M & 15-method CU matrix
+npx -y -p github:rpcvitals/rpcvitals rpcvitals recommend --priority cost --paid-sla   # Constraint-based ranking
+npx -y -p github:rpcvitals/rpcvitals rpcvitals compare alchemy infura --json          # Canonical A-vs-B comparison
+npx -y -p github:rpcvitals/rpcvitals rpcvitals workloads --chain base                 # Deep Archive & eth_getLogs track
+npx -y -p github:rpcvitals/rpcvitals rpcvitals probes                                 # 8-hub third-party probe status
+npx -y -p github:rpcvitals/rpcvitals rpcvitals verify drpc                            # Reproducible local curl command
+npx -y -p github:rpcvitals/rpcvitals rpcvitals evidence --limit 20                    # Redacted raw probe JSONL samples
 ```
 
 Global flags:
@@ -63,7 +61,7 @@ Both the local stdio server (`rpcvitals-mcp`) and the Hosted Streamable HTTP end
 ```bash
 claude mcp add --transport http rpcvitals https://rpcvitals.com/mcp
 # Or local stdio transport:
-claude mcp add rpcvitals -- npx -y -p @rpcvitals/cli rpcvitals-mcp
+claude mcp add rpcvitals -- npx -y -p github:rpcvitals/rpcvitals rpcvitals-mcp
 
 curl -sS https://rpcvitals.com/mcp
 curl -sS https://rpcvitals.com/mcp -H 'content-type: application/json' \
@@ -87,7 +85,7 @@ Generic MCP client configuration (local stdio):
   "mcpServers": {
     "rpcvitals": {
       "command": "npx",
-      "args": ["-y", "-p", "@rpcvitals/cli", "rpcvitals-mcp"]
+      "args": ["-y", "-p", "github:rpcvitals/rpcvitals", "rpcvitals-mcp"]
     }
   }
 }

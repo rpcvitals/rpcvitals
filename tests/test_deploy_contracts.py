@@ -401,7 +401,7 @@ class EwrMappingContractTest(unittest.TestCase):
     @unittest.skipUnless("na-ewr" in REGION_IDS, "pending config/providers*.json probe_regions na-ewr (config SSOT owner)")
     def test_ewr_probe_id_declared_in_config_ssot(self) -> None:
         region = next(r for r in CONFIG["probe_regions"] if r["id"] == "na-ewr")
-        self.assertEqual(region["city"], "Newark")
+        self.assertEqual(region["city"], "N. Virginia")
 
 
 if __name__ == "__main__":

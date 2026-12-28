@@ -526,6 +526,7 @@ def _run_locked(args: argparse.Namespace, db_path: pathlib.Path, now: float,
         if args.ingest_dir:
             if guard["status"] == "hard_prune" and guard["used_pct_after"] >= args.stop_pct:
                 ingest = {"skipped": "disk_critical"}
+                problems.append("ingest_skipped:disk_critical")
             else:
                 ingest = ingest_dir(conn, pathlib.Path(args.ingest_dir), now=now, env=args.env, late_days=late_days,
                                     min_ts=store.ingest_min_ts(conn, now, args.retention_days))

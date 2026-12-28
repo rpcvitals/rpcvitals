@@ -6,7 +6,7 @@ provider (a slow provider never stalls the others) plus a pure-stdlib RFC 6455 `
 
 from __future__ import annotations
 
-import base64, contextlib, hashlib, http.client, json, os, pathlib, socket, ssl  # noqa: E401
+import base64, contextlib, hashlib, http.client, json, os, pathlib, selectors, socket, ssl  # noqa: E401
 import statistics, struct, subprocess, sys, threading, time, urllib.parse  # noqa: E401
 from typing import Any, Callable
 
@@ -19,6 +19,11 @@ except ImportError:  # flat sys.path layout (tests, CLI, remote `python3 -` boot
 MODES = ("http", "ws", "dual")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_MAX_FRAME_BYTES = 16 * 1024 * 1024
+WS_MAX_BUF_BYTES = WS_MAX_FRAME_BYTES + 65536
+MAX_ZOMBIE_WORKERS = 64
+_ZOMBIE_WORKERS: list[threading.Thread] = []
+_ACTIVE_WORKERS_RESERVED = 0
+_ZOMBIE_WORKERS_LOCK = threading.Lock()
 OP_CONT, OP_TEXT, OP_BINARY, OP_CLOSE, OP_PING, OP_PONG = 0x0, 0x1, 0x2, 0x8, 0x9, 0xA
 BLOCK_NUMBER_BODY = b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 SUBSCRIBE_BODY = b'{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newHeads"]}'
@@ -198,6 +203,7 @@ class WssNewHeadsClient(threading.Thread):
         self.first_frame_ts: float | None = None  # wall ts of the first post-upgrade data frame
         self.first_head_ts: float | None = None
         self._sock: socket.socket | None = None
+        self._sock_lock = threading.Lock()
         self._send_lock, self._established = threading.Lock(), False
 
     def _note_error(self, kind: str) -> None:
@@ -215,7 +221,8 @@ class WssNewHeadsClient(threading.Thread):
                 if not self.stop_event.is_set():
                     self._note_error(probe_lib.safe_kind(exc) if isinstance(exc, WsProtocolError) else type(exc).__name__)
             finally:
-                sock, self._sock = self._sock, None
+                with self._sock_lock:
+                    sock, self._sock = self._sock, None
                 with contextlib.suppress(OSError, AttributeError):
                     sock.close()  # type: ignore[union-attr]
             if self.stop_event.is_set():
@@ -231,11 +238,24 @@ class WssNewHeadsClient(threading.Thread):
                 "Sec-WebSocket-Version": "13", "User-Agent": probe_lib.USER_AGENT}
         sock.sendall((f"GET {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items()) + "\r\n").encode())
         buf = bytearray()
-        while b"\r\n\r\n" not in buf:
-            chunk = sock.recv(4096)
-            if not chunk or len(buf) > 16384:
-                raise WsProtocolError("handshake_eof" if not chunk else "handshake_too_large")
-            buf += chunk
+        deadline = time.monotonic() + self.timeout
+        sock.settimeout(min(0.05, self.timeout))
+        try:
+            while b"\r\n\r\n" not in buf:
+                if self.stop_event.is_set():
+                    raise ConnectionAbortedError("stopped")
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("ws_handshake_timeout")
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk or len(buf) > 16384:
+                    raise WsProtocolError("handshake_eof" if not chunk else "handshake_too_large")
+                buf += chunk
+        finally:
+            with contextlib.suppress(OSError):
+                sock.settimeout(self.timeout)
         head, _, rest = bytes(buf).partition(b"\r\n\r\n")
         status_line, *hdr_lines = head.decode("latin-1").split("\r\n")
         parts = status_line.split(" ", 2)
@@ -246,12 +266,80 @@ class WssNewHeadsClient(threading.Thread):
             raise WsProtocolError("bad_accept_key")
         return rest
 
+    def _connect_socket(self, host: str, port: int, secure: bool) -> socket.socket:
+        infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        if not infos:
+            raise OSError("getaddrinfo returned empty list")
+        last_err: OSError | None = None
+        sock: socket.socket | None = None
+        for af, socktype, proto, _canon, sa in infos:
+            if self.stop_event.is_set():
+                raise ConnectionAbortedError("stopped")
+            raw = socket.socket(af, socktype, proto)
+            raw.settimeout(self.timeout)
+            with self._sock_lock:
+                self._sock = raw
+            if self.stop_event.is_set():
+                raise ConnectionAbortedError("stopped")
+            try:
+                raw.connect(sa)
+                sock = raw
+                break
+            except OSError as exc:
+                last_err = exc
+                with self._sock_lock:
+                    if self._sock is raw:
+                        self._sock = None
+                with contextlib.suppress(OSError):
+                    raw.close()
+                if self.stop_event.is_set():
+                    raise ConnectionAbortedError("stopped") from exc
+        if sock is None:
+            raise last_err or OSError("connect_failed")
+        if secure:
+            tls_sock = tls13_context().wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+            tls_sock.settimeout(self.timeout)
+            with self._sock_lock:
+                self._sock = tls_sock
+            if self.stop_event.is_set():
+                raise ConnectionAbortedError("stopped")
+            self._do_tls_handshake(tls_sock)
+            sock = tls_sock
+        return sock
+
+    def _do_tls_handshake(self, tls_sock: ssl.SSLSocket) -> None:
+        """Drive TLS 1.3 handshake via non-blocking selectors so stop() cancels promptly
+        without racing cross-thread SSLSocket.close()."""
+        deadline = time.monotonic() + self.timeout
+        tls_sock.setblocking(False)
+        try:
+            with selectors.DefaultSelector() as sel:
+                while True:
+                    if self.stop_event.is_set():
+                        raise ConnectionAbortedError("stopped")
+                    try:
+                        tls_sock.do_handshake()
+                        return
+                    except ssl.SSLWantReadError:
+                        events = selectors.EVENT_READ
+                    except ssl.SSLWantWriteError:
+                        events = selectors.EVENT_WRITE
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("tls_handshake_timeout")
+                    sel.register(tls_sock, events)
+                    try:
+                        sel.select(timeout=min(0.05, remaining))
+                    finally:
+                        sel.unregister(tls_sock)
+        finally:
+            with contextlib.suppress(OSError):
+                tls_sock.settimeout(self.timeout)
+
     def _session(self) -> None:
         secure, host, port, path = _split_url(self.url)
         t0 = time.perf_counter()
-        sock = self._sock = socket.create_connection((host, port), timeout=self.timeout)
-        if secure:
-            sock = self._sock = tls13_context().wrap_socket(sock, server_hostname=host)
+        sock = self._connect_socket(host, port, secure)
         rest = self._handshake(sock, host, port, secure, path)
         self.handshake_ms.append((time.perf_counter() - t0) * 1000.0)
         self.connects += 1
@@ -261,9 +349,17 @@ class WssNewHeadsClient(threading.Thread):
         self._read_loop(sock, bytearray(rest))
 
     def _read_loop(self, sock: socket.socket, buf: bytearray) -> None:
+        if len(buf) > WS_MAX_BUF_BYTES:
+            raise WsProtocolError("ws_buffer_too_large")
         frag_op, frag = None, bytearray()
         while not self.stop_event.is_set():
-            while (dec := decode_ws_frame(buf, allow_masked=False)) is not None:
+            while True:
+                try:
+                    dec = decode_ws_frame(buf, allow_masked=False)
+                except ValueError as exc:
+                    raise WsProtocolError(str(exc)) from exc
+                if dec is None:
+                    break
                 frame, used = dec
                 del buf[:used]
                 op, payload = frame["opcode"], frame["payload"]
@@ -291,6 +387,8 @@ class WssNewHeadsClient(threading.Thread):
                 continue
             if not chunk:
                 return
+            if len(buf) + len(chunk) > WS_MAX_BUF_BYTES:
+                raise WsProtocolError("ws_buffer_too_large")
             buf += chunk
 
     def _handle_message(self, payload: bytes) -> None:
@@ -323,11 +421,17 @@ class WssNewHeadsClient(threading.Thread):
 
     def stop(self) -> None:
         self.stop_event.set()
-        sock = self._sock
-        with contextlib.suppress(OSError, WsProtocolError):
-            self._send(struct.pack("!H", 1000), OP_CLOSE)
-        with contextlib.suppress(OSError, AttributeError):
-            sock.shutdown(socket.SHUT_RDWR)  # type: ignore[union-attr]
+        if self._established:
+            with contextlib.suppress(OSError, WsProtocolError):
+                self._send(struct.pack("!H", 1000), OP_CLOSE)
+        with self._sock_lock:
+            sock = self._sock
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            if not isinstance(sock, ssl.SSLSocket):
+                with contextlib.suppress(OSError):
+                    sock.close()
 
 class _RaceState:
     def __init__(self, names: list[str], duration_secs: float, baseline_secs: float) -> None:
@@ -468,6 +572,33 @@ def _provider_stats(st: dict[str, Any], ws: WssNewHeadsClient | None, t0_wall: f
         "ws_first_head_ms": round((ws.first_head_ts - t0_wall) * 1000.0, 1) if ws and ws.first_head_ts else None,
     }
 
+def _prune_zombie_workers() -> int:
+    with _ZOMBIE_WORKERS_LOCK:
+        _ZOMBIE_WORKERS[:] = [t for t in _ZOMBIE_WORKERS if t.is_alive()]
+        return len(_ZOMBIE_WORKERS)
+
+
+def _try_reserve_worker_slot() -> bool:
+    global _ACTIVE_WORKERS_RESERVED
+    with _ZOMBIE_WORKERS_LOCK:
+        _ZOMBIE_WORKERS[:] = [t for t in _ZOMBIE_WORKERS if t.is_alive()]
+        if len(_ZOMBIE_WORKERS) + _ACTIVE_WORKERS_RESERVED >= MAX_ZOMBIE_WORKERS:
+            return False
+        _ACTIVE_WORKERS_RESERVED += 1
+        return True
+
+
+def _record_zombie_workers(workers: list[threading.Thread], reserved: int = 0) -> None:
+    global _ACTIVE_WORKERS_RESERVED
+    alive = [w for w in workers if w.is_alive()]
+    with _ZOMBIE_WORKERS_LOCK:
+        if reserved:
+            _ACTIVE_WORKERS_RESERVED = max(0, _ACTIVE_WORKERS_RESERVED - reserved)
+        _ZOMBIE_WORKERS[:] = [t for t in _ZOMBIE_WORKERS if t.is_alive()]
+        if alive:
+            _ZOMBIE_WORKERS.extend(alive)
+
+
 def run_async_freshness_race(
     providers: list[tuple[str, str]], duration_secs: float = 16.0, interval_secs: float = 0.35, mode: str = "http",
     ws_providers: list[tuple[str, str]] | None = None, ssh_host: str | None = None, ref_url: str | None = None,
@@ -503,38 +634,52 @@ def run_async_freshness_race(
     sessions: list[JsonRpcHttpSession] = []
     clients: dict[str, WssNewHeadsClient] = {}
     workers: list[threading.Thread] = []
-    for name, url in http_targets:
-        try:
-            sessions.append(JsonRpcHttpSession(url, request_timeout))
-        except ValueError as exc:
-            state.note_poll(name, None, probe_lib.safe_kind(exc))
-            continue
-        workers.append(threading.Thread(target=_http_poller, args=(state, name, sessions[-1], interval_secs),
-                                        name="http-poller", daemon=True))
+    reserved = 0
+    try:
+        for name, url in http_targets:
+            try:
+                session = JsonRpcHttpSession(url, request_timeout)
+            except ValueError as exc:
+                state.note_poll(name, None, probe_lib.safe_kind(exc))
+                continue
+            if not _try_reserve_worker_slot():
+                state.note_poll(name, None, "zombie_worker_limit")
+                continue
+            reserved += 1
+            sessions.append(session)
+            workers.append(threading.Thread(target=_http_poller, args=(state, name, session, interval_secs),
+                                            name="http-poller", daemon=True))
 
-    def _on_head(name: str, blk: int, wall: float, mono: float, _header: dict) -> None:
-        state.record(name, blk, wall, mono, 0.0, "ws")  # push transport: no request RTT
+        def _on_head(name: str, blk: int, wall: float, mono: float, _header: dict) -> None:
+            state.record(name, blk, wall, mono, 0.0, "ws")  # push transport: no request RTT
 
-    for name, url in ws_targets:
-        try:
-            _split_url(url)  # refuse plaintext / malformed endpoints up front instead of reconnect-looping
-        except ValueError as exc:
-            state.note_poll(name, None, f"ws_{probe_lib.safe_kind(exc)}")
-            continue
-        clients[name] = WssNewHeadsClient(name, url, _on_head, stop_event=state.stop, timeout=request_timeout,
-                                          reconnect_backoff_secs=reconnect_backoff_secs)
-        workers.append(clients[name])
-    for w in workers:
-        w.start()
-    state.stop.wait(max(0.0, state.deadline - time.monotonic()))
-    state.stop.set()
-    for s in sessions:
-        s.abort()
-    for c in clients.values():
-        c.stop()
-    join_until = time.monotonic() + 1.5
-    for w in workers:
-        w.join(timeout=max(0.0, join_until - time.monotonic()))
+        for name, url in ws_targets:
+            try:
+                _split_url(url)  # refuse plaintext / malformed endpoints up front instead of reconnect-looping
+            except ValueError as exc:
+                state.note_poll(name, None, f"ws_{probe_lib.safe_kind(exc)}")
+                continue
+            if not _try_reserve_worker_slot():
+                state.note_poll(name, None, "ws_zombie_worker_limit")
+                continue
+            reserved += 1
+            clients[name] = WssNewHeadsClient(name, url, _on_head, stop_event=state.stop, timeout=request_timeout,
+                                              reconnect_backoff_secs=reconnect_backoff_secs)
+            workers.append(clients[name])
+        for w in workers:
+            w.start()
+        state.stop.wait(max(0.0, state.deadline - time.monotonic()))
+    finally:
+        state.stop.set()
+        for s in sessions:
+            s.abort()
+        for c in clients.values():
+            c.stop()
+        join_until = time.monotonic() + 1.5
+        for w in workers:
+            if w.is_alive():
+                w.join(timeout=max(0.0, join_until - time.monotonic()))
+        _record_zombie_workers(workers, reserved=reserved)
     with state.lock:
         baseline_heads = dict(state.baseline)
         seen = {blk: dict(bucket) for blk, bucket in state.seen.items()}

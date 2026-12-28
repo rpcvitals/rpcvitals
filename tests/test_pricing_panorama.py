@@ -56,7 +56,12 @@ class TestPricingPanorama(unittest.TestCase):
         pn = by_slug["publicnode"]
         self.assertFalse(pn["has_paid_tier"])
         self.assertIsNone(pn["preset_monthly_usd"]["defi_bot"])
-        self.assertEqual(self.pricing["providers"][0]["slug"], "blockvectra")
+        paid_rows = [r for r in self.pricing["providers"] if r["has_paid_tier"]]
+        priced_mix = [r["effective_usd_per_1m_mix"] for r in paid_rows if r["effective_usd_per_1m_mix"] is not None]
+        self.assertEqual(priced_mix, sorted(priced_mix))
+        unpriced_idx = [i for i, r in enumerate(paid_rows) if r["effective_usd_per_1m_mix"] is None]
+        if unpriced_idx:
+            self.assertEqual(unpriced_idx, list(range(len(priced_mix), len(paid_rows))))
         self.assertEqual(self.pricing["providers"][-1]["slug"], "publicnode")
 
         # Tenderly: no public $/1M TU list price -> honestly None, verified=False

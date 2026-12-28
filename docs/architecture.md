@@ -5,7 +5,7 @@ This document describes the architecture, 6-dimension scoring model, machine-rea
 ## 1. Core Independence Principles
 
 1. **Physical & Brand Independence**: Operated on the standalone domain `https://rpcvitals.com` (with `www.rpcvitals.com`, `rpcvitals.org`, and `rpcvitals.io` 301-redirecting to apex) and an independent Cloudflare account/nameservers.
-2. **Third-Party Multi-Cloud Vantage Points**: 8 global probe hubs (`Frankfurt`, `Newark`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted exclusively on third-party public clouds, publishing cloud provider, region, ASN, heartbeat, and NTP drift on `/status/`.
+2. **Third-Party Multi-Region Cloud Vantage Points**: 8 global probe hubs (`Frankfurt`, `N. Virginia`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted exclusively on third-party public clouds, publishing cloud provider, region, ASN, heartbeat, and NTP drift on `/status/`.
 3. **100% Open-Source & Reproducible**: Collector, aggregator, scoring engine, pricing model, and static site generator are pure Python 3 stdlib (plus zero-dependency Node.js ESM for CLI/MCP). Every leaderboard row ships a reproducible `Verify` `curl` command and redacted `.jsonl` evidence.
 4. **Strict Tier Isolation**: `Paid / Production` and `Public / Free` tiers are never cross-ranked. Every probe uses real JSON-RPC `POST` with semantic `result`/`error` validation (`NR-07`).
 
@@ -34,7 +34,7 @@ RPCVitals compiles deterministically to static HTML, JSON, GFM Markdown, OpenAPI
 ## 4. Pipeline Topology
 
 ```text
-[8x Third-Party Multi-Cloud Probes]
+[8x Third-Party Cloud Probes]
    FRA / EWR / SJC / SIN / NRT / SEL / SYD / GRU
         |  (real JSON-RPC POST + freshness/WS + Real-Workload)
         v

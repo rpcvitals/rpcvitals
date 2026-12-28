@@ -1,7 +1,7 @@
 """Offline contract regression tests for packages/cli-mcp (CLI & MCP contract alignment).
 
 Covers: alphabetical compare slugs, identical published/fallback compare shapes, real dict-shaped workloads
-chain filtering, top-level score/coverage/rank_status fields, README ``npx -p`` usage, strict JSON-RPC validation
+chain filtering, top-level score/coverage/rank_status fields, GitHub npx entrypoints, strict JSON-RPC validation
 (-32600 / -32602) and the structured MCP pagination contract that always emits complete, valid JSON.
 """
 
@@ -126,6 +126,46 @@ def _key_shape(v: object) -> object:
     if isinstance(v, dict):
         return {k: _key_shape(x) for k, x in v.items()}
     return "list" if isinstance(v, list) else "scalar"
+
+
+class TestCliDistribution(unittest.TestCase):
+    def test_package_size_and_zero_dependencies(self) -> None:
+        for path in (CLI, MCP):
+            src = path.read_text(encoding="utf-8")
+            self.assertLessEqual(len(src.splitlines()), 450, path.name)
+            for spec in re.findall(r'from\s+"([^"]+)"', src):
+                self.assertTrue(spec.startswith("node:") or spec.startswith("./"), f"{path.name}: {spec}")
+        self.assertEqual(json.loads((PKG / "package.json").read_text(encoding="utf-8"))["dependencies"], {})
+
+    def test_github_package_exposes_both_cli_bins(self) -> None:
+        package = json.loads((PKG / "package.json").read_text(encoding="utf-8"))
+        root = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["name"], "@rpcvitals/cli")
+        self.assertIs(root["private"], True)
+        self.assertIn("packages/cli-mcp/bin/", root["files"])
+        for name, path in (("rpcvitals", CLI), ("rpcvitals-mcp", MCP)):
+            self.assertEqual(PKG / package["bin"][name], path)
+            self.assertEqual(REPO_ROOT / root["bin"][name], path)
+            self.assertTrue(path.is_file())
+
+    def test_readme_uses_github_npx_for_cli_and_stdio(self) -> None:
+        spec = "github:rpcvitals/rpcvitals"
+        prefix = f"npx -y -p {spec}"
+        site = json.loads((REPO_ROOT / "config" / "site.json").read_text(encoding="utf-8"))
+        self.assertEqual(site["cli_npx_spec"], spec)
+        root_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"{prefix} rpcvitals top", root_readme)
+        self.assertIn(f"{prefix} rpcvitals-mcp", root_readme)
+        text = README.read_text(encoding="utf-8")
+        for cmd in ("top", "pricing", "recommend", "compare", "workloads", "probes", "verify", "evidence"):
+            self.assertRegex(text, rf"(?m)^{re.escape(prefix)} rpcvitals {cmd}\b")
+        self.assertIn(f"claude mcp add rpcvitals -- {prefix} rpcvitals-mcp", text)
+        blocks = re.findall(r"```json\n(.*?)\n```", text, re.S)
+        servers = [json.loads(block).get("mcpServers", {}).get("rpcvitals", {}) for block in blocks]
+        local = [server for server in servers if "command" in server]
+        self.assertEqual(local, [{"command": "npx", "args": ["-y", "-p", spec, "rpcvitals-mcp"]}])
+        for path in (README, REPO_ROOT / "README.md", *(REPO_ROOT / "docs").rglob("*.md")):
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"\bnpx\b[^\n`]*@rpcvitals/cli\b", str(path))
 
 
 @unittest.skipUnless(NODE, "node >= 20 is required for packages/cli-mcp tests")
@@ -283,15 +323,7 @@ class TestCliMcpContracts(unittest.TestCase):
         self.assertIn("provisional", lines[5])
         self.assertIn("sorted by region:Seoul", self._cli("top", "--region", "Seoul").stdout)
 
-    # ---------- 4. README: npx -p for the dual-bin package ----------
-    def test_readme_uses_npx_p(self) -> None:
-        text = README.read_text(encoding="utf-8")
-        self.assertIsNone(re.search(r"npx\s+(?:-y\s+)?@rpcvitals/cli\b", text))
-        for cmd in ("top", "compare", "workloads", "probes", "verify", "evidence"):
-            self.assertRegex(text, rf"npx -p @rpcvitals/cli rpcvitals {cmd}\b")
-        self.assertIn("npx -y -p @rpcvitals/cli rpcvitals-mcp", text)
-
-    # ---------- 5. MCP: strict JSON-RPC validation ----------
+    # ---------- 4. MCP: strict JSON-RPC validation ----------
     def test_mcp_invalid_messages_and_scalar_params(self) -> None:
         lines = [
             '[]', '5', '"ping"', json.dumps({"jsonrpc": "2.0", "id": "nomethod"}),
@@ -316,7 +348,7 @@ class TestCliMcpContracts(unittest.TestCase):
         self.assertEqual(frames["noparams"]["error"]["code"], -32602)
         self.assertEqual(frames["okping"]["result"], {})
 
-    # ---------- 6. MCP: structured pagination, always valid JSON ----------
+    # ---------- 5. MCP: structured pagination, always valid JSON ----------
     def test_mcp_pagination_contract(self) -> None:
         frames = self._mcp([
             self._call(1, "get_rpc_leaderboard", {"limit": 2}),
@@ -367,15 +399,6 @@ class TestCliMcpContracts(unittest.TestCase):
             self.assertGreater(len(page["items"]), 0)
             self.assertEqual(page["next_offset"], page["offset"] + len(page["items"]))
         self.assertEqual(self._page(frames, 2)[0]["items"][0]["provider"], "Bulk 121")
-
-    # ---------- 7. engineering red lines for the package ----------
-    def test_package_size_and_zero_dependencies(self) -> None:
-        for path in (CLI, MCP):
-            src = path.read_text(encoding="utf-8")
-            self.assertLessEqual(len(src.splitlines()), 450, path.name)
-            for spec in re.findall(r'from\s+"([^"]+)"', src):
-                self.assertTrue(spec.startswith("node:") or spec.startswith("./"), f"{path.name}: {spec}")
-        self.assertEqual(json.loads((PKG / "package.json").read_text(encoding="utf-8"))["dependencies"], {})
 
 
 if __name__ == "__main__":

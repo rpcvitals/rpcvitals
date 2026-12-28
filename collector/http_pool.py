@@ -18,6 +18,8 @@ import urllib.parse
 
 MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_IDLE_PER_HOST = 8
+MAX_IDLE_TOTAL = 64
+IDLE_TTL_SECS = 60.0
 READ_CHUNK_BYTES = 64 * 1024
 DEFAULT_USER_AGENT = "rpcvitals-probe/1.0"
 # A server silently closing an idle keep-alive connection surfaces as one of these on the next request;
@@ -52,10 +54,18 @@ def _elapsed_ms(t0: float) -> float:
 class JsonRpcPool:
     """Per-host LIFO queues of idle keep-alive connections; a connection is owned by one thread at a time."""
 
-    def __init__(self, max_idle_per_host: int = MAX_IDLE_PER_HOST, ssl_context: ssl.SSLContext | None = None) -> None:
+    def __init__(
+        self,
+        max_idle_per_host: int = MAX_IDLE_PER_HOST,
+        ssl_context: ssl.SSLContext | None = None,
+        max_idle_total: int = MAX_IDLE_TOTAL,
+        idle_ttl_secs: float = IDLE_TTL_SECS,
+    ) -> None:
         self.max_idle_per_host = max(0, int(max_idle_per_host))
+        self.max_idle_total = max(0, int(max_idle_total))
+        self.idle_ttl_secs = max(0.0, float(idle_ttl_secs))
         self._ctx = ssl_context or tls13_context()
-        self._idle: dict[PoolKey, collections.deque[http.client.HTTPConnection]] = {}
+        self._idle: dict[PoolKey, collections.deque[tuple[http.client.HTTPConnection, float]]] = {}
         self._lock = threading.Lock()
         self.connections_opened = 0
 
@@ -70,12 +80,37 @@ class JsonRpcPool:
             self.connections_opened += 1
         return conn
 
+    def _evict_expired_locked(self, now: float) -> list[http.client.HTTPConnection]:
+        expired: list[http.client.HTTPConnection] = []
+        empty_keys: list[PoolKey] = []
+        for k, q in self._idle.items():
+            while q and (now - q[0][1]) > self.idle_ttl_secs:
+                expired.append(q.popleft()[0])
+            if not q:
+                empty_keys.append(k)
+        for k in empty_keys:
+            self._idle.pop(k, None)
+        return expired
+
     def _acquire(self, key: PoolKey, timeout: float, fresh: bool) -> tuple[http.client.HTTPConnection, bool]:
         conn = None
+        stale_conns: list[http.client.HTTPConnection] = []
         if not fresh:
+            now = time.monotonic()
             with self._lock:
+                stale_conns = self._evict_expired_locked(now)
                 idle = self._idle.get(key)
-                conn = idle.pop() if idle else None
+                while idle:
+                    cand, ts = idle.pop()
+                    if (now - ts) > self.idle_ttl_secs:
+                        stale_conns.append(cand)
+                        continue
+                    conn = cand
+                    break
+                if idle is not None and not idle:
+                    self._idle.pop(key, None)
+        for dead in stale_conns:
+            dead.close()
         if conn is None or conn.sock is None:
             if conn is not None:
                 conn.close()
@@ -85,41 +120,73 @@ class JsonRpcPool:
         return conn, True
 
     def _release(self, key: PoolKey, conn: http.client.HTTPConnection) -> None:
+        if self.max_idle_per_host == 0 or self.max_idle_total == 0:
+            conn.close()
+            return
+        now = time.monotonic()
+        to_close: list[http.client.HTTPConnection] = []
+        pooled = False
         with self._lock:
-            idle = self._idle.setdefault(key, collections.deque())
-            if len(idle) < self.max_idle_per_host:
-                idle.append(conn)
-                return
-        conn.close()
+            to_close.extend(self._evict_expired_locked(now))
+            idle = self._idle.get(key)
+            if idle is not None and len(idle) >= self.max_idle_per_host:
+                to_close.append(conn)
+            else:
+                total = sum(len(q) for q in self._idle.values())
+                while total >= self.max_idle_total and self._idle:
+                    oldest_key = min(self._idle, key=lambda k: self._idle[k][0][1])
+                    to_close.append(self._idle[oldest_key].popleft()[0])
+                    if not self._idle[oldest_key]:
+                        self._idle.pop(oldest_key, None)
+                    total -= 1
+                self._idle.setdefault(key, collections.deque()).append((conn, now))
+                pooled = True
+        for dead in to_close:
+            dead.close()
+        if not pooled and conn not in to_close:
+            conn.close()
 
     @staticmethod
-    def _roundtrip(conn: http.client.HTTPConnection, path: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes, bool]:
+    def _roundtrip(
+        conn: http.client.HTTPConnection,
+        path: str,
+        body: bytes,
+        headers: dict[str, str],
+        max_body_bytes: int = MAX_BODY_BYTES,
+    ) -> tuple[int, bytes, bool, bool]:
         conn.request("POST", path, body=body, headers=headers)
         resp = conn.getresponse()
-        if resp.length is not None and resp.length <= MAX_BODY_BYTES:
-            data = resp.read()
-        else:
-            # Unknown or oversized length: bounded chunked reads, never one MAX_BODY_BYTES allocation.
-            chunks: list[bytes] = []
-            total = 0
-            while total <= MAX_BODY_BYTES:
-                chunk = resp.read(READ_CHUNK_BYTES)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-            data = b"".join(chunks)
+        # Always stream in bounded 64 KiB chunks to prevent single large allocations and enforce max_body_bytes.
+        chunks: list[bytes] = []
+        total = 0
+        too_large = False
+        while True:
+            chunk = resp.read(READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_body_bytes:
+                too_large = True
+                break
+            chunks.append(chunk)
+        data = b"" if too_large else b"".join(chunks)
         # A truncated or close-delimited body leaves the stream in an unknown state: never pool it.
-        reusable = resp.isclosed() and not resp.will_close and len(data) <= MAX_BODY_BYTES
-        return int(resp.status), data[:MAX_BODY_BYTES], reusable
+        reusable = (not too_large) and resp.isclosed() and not resp.will_close
+        return int(resp.status), data, reusable, too_large
 
     def post_json(
-        self, url: str, body_bytes: bytes, timeout: float = 10.0, user_agent: str = DEFAULT_USER_AGENT,
+        self,
+        url: str,
+        body_bytes: bytes,
+        timeout: float = 10.0,
+        user_agent: str = DEFAULT_USER_AGENT,
+        max_body_bytes: int = MAX_BODY_BYTES,
     ) -> PostResult:
         """POST ``body_bytes``; return ``(http_status, raw_body, err_kind, timed_out, latency_ms)``.
 
-        ``err_kind`` is ``None``, ``"timeout"``, ``"tls_policy"`` (TLS 1.3-only refusals) or
-        ``"network_error"``; when it is set ``raw_body`` carries the exception text instead of a body.
+        ``err_kind`` is ``None``, ``"timeout"``, ``"tls_policy"`` (TLS 1.3-only refusals),
+        ``"response_too_large"`` or ``"network_error"``; when it is set ``raw_body`` carries the
+        exception text instead of a body.
         """
         t0 = time.monotonic()
         try:
@@ -133,7 +200,7 @@ class JsonRpcPool:
         for attempt in (0, 1):
             conn, reused = self._acquire(key, timeout, fresh=attempt > 0)
             try:
-                status, data, reusable = self._roundtrip(conn, path, body_bytes, headers)
+                status, data, reusable, too_large = self._roundtrip(conn, path, body_bytes, headers, max_body_bytes)
             except STALE_ERRORS as exc:
                 conn.close()
                 if reused and attempt == 0:
@@ -150,6 +217,9 @@ class JsonRpcPool:
                 conn.close()
                 return None, str(exc), "network_error", False, _elapsed_ms(t0)
             latency = _elapsed_ms(t0)
+            if too_large:
+                conn.close()
+                return status, "", "response_too_large", False, latency
             if reusable:
                 self._release(key, conn)
             else:
@@ -163,7 +233,7 @@ class JsonRpcPool:
 
     def close_all(self) -> None:
         with self._lock:
-            conns = [c for q in self._idle.values() for c in q]
+            conns = [c for q in self._idle.values() for c, _ in q]
             self._idle.clear()
         for conn in conns:
             conn.close()

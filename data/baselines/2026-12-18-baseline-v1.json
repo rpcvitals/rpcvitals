@@ -48,7 +48,7 @@
       },
       "sample_n": null,
       "sample_n_note": "Historical baseline preview fixture only (superseded by live third-party probe runs). Non-EU cells reflect early single-vantage preview estimates; live production telemetry comes exclusively from active probe heartbeats.",
-      "hub_alignment_note": "US-East hub label aligned to probe_regions na-ewr (Newark, Vultr ewr) for preview schema continuity."
+      "hub_alignment_note": "US-East hub label aligned to probe_regions na-ewr (N. Virginia, us-east-1) for preview schema continuity."
     },
     "post_p50_ms": {
       "observed_at": "2026-12-18T05:43:00Z",
@@ -309,7 +309,7 @@
       "Tenderly": 14,
       "BlockVectra": 17
     },
-    "Newark": {
+    "N. Virginia": {
       "QuickNode": 8,
       "dRPC": 19,
       "Alchemy": 14,
@@ -483,7 +483,7 @@
   },
   "provenance": {
     "collection_mode": "baseline_preview: single-vantage preview snapshot, not live 8-city multi-cloud telemetry",
-    "competitor_8hub_post_p50_ms": "measured 2026-12-18T05:43Z via third-party multi-city POST probes (US-East hub labelled Newark to match probe_regions)",
+    "competitor_8hub_post_p50_ms": "measured 2026-12-18T05:43Z via third-party multi-city POST probes (US-East hub labelled N. Virginia to match probe_regions)",
     "post_p50_ms": "measured 2026-12-18T05:43Z from EU and APAC vantages (HTTP/2 keep-alive POST)",
     "freshness_race_eu": "measured 2026-12-18T05:54:23Z..06:02:02Z EU vantage head race (3 blocks; slot timestamps verified on-chain)",
     "real_workload": "measured 2026-12-18T09:56:04Z single-vantage public endpoints (collector/rpcvitals_probe.py real-workload)",
@@ -507,7 +507,7 @@
     },
     {
       "region_id": "na-ewr",
-      "city": "Newark",
+      "city": "N. Virginia",
       "country": "US",
       "continent": "NA",
       "cloud": "Vultr",

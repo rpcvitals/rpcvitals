@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import http.client
 import json
 import os
 import pathlib
@@ -26,6 +27,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import probe_daemon as daemon  # noqa: E402
+
+
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 def _tls13_ctx() -> ssl.SSLContext:
@@ -51,10 +55,13 @@ def invoke_one(region_id: str, url: str, token: str, timeout: float = 65.0,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx or _tls13_ctx()) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                return region_id, None, "response_too_large"
+            payload = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return region_id, None, f"http_{exc.code}"
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
         return region_id, None, f"{type(exc).__name__}"
     if not isinstance(payload, dict) or not payload.get("ok") or not isinstance(payload.get("records"), list):
         return region_id, None, "invalid_payload"
@@ -74,9 +81,12 @@ def run_all(urls: dict[str, str], token: str, sink_dir: pathlib.Path, *, timeout
     ts = time.time()
     ok_count = fail_count = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(urls))) as pool:
-        futs = [pool.submit(fn, rid, url, token, timeout) for rid, url in sorted(urls.items())]
-        for fut in futs:
-            rid, records, err = fut.result()
+        fut_to_rid = {pool.submit(fn, rid, url, token, timeout): rid for rid, url in sorted(urls.items())}
+        for fut in concurrent.futures.as_completed(fut_to_rid):
+            try:
+                rid, records, err = fut.result()
+            except Exception as exc:  # noqa: BLE001 — isolate any single-region failure
+                rid, records, err = fut_to_rid[fut], None, type(exc).__name__
             if err or not records:
                 fail_count += 1
                 print(f"[warn] lambda region={rid} failed: {err or 'empty_records'}", file=sys.stderr)
@@ -91,6 +101,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Invoke remote AWS Lambda RPCVitals probes over TLS 1.3.")
     parser.add_argument("--sink-dir", required=True, help="Directory to write redacted probe .jsonl files.")
     parser.add_argument("--timeout", type=float, default=65.0)
+    parser.add_argument("--allow-all-failed", action="store_true",
+                        help="Return exit code 0 even when all configured remote probes fail.")
     args = parser.parse_args(argv)
 
     raw_urls = os.environ.get("RPCVITALS_LAMBDA_URLS", "").strip()
@@ -109,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     token = os.environ.get("RPCVITALS_LAMBDA_TOKEN", "").strip()
     ok_count, fail_count = run_all(urls, token, pathlib.Path(args.sink_dir), timeout=args.timeout)
     print(f"[summary] remote lambda probes: ok={ok_count} failed={fail_count}")
+    if urls and ok_count == 0 and fail_count > 0:
+        print("[error] all remote lambda probes failed", file=sys.stderr)
+        return 0 if args.allow_all_failed else 2
     return 0
 
 

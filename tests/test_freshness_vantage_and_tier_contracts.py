@@ -33,7 +33,7 @@ def _sample_lb(tier: str = "public", region_id: str | None = "na-ewr") -> dict:
         "tier": tier,
         "timestamp_utc": "2026-12-20T00:58:36Z",
         "window_hours": 24.0,
-        "competitor_8hub_post_p50_ms": {"Newark": {"BlockVectra": 42.0, "dRPC": 21.0}},
+        "competitor_8hub_post_p50_ms": {"N. Virginia": {"BlockVectra": 42.0, "dRPC": 21.0}},
         "post_p50_ms": {"na_vantage": {"BlockVectra": {"eth_blockNumber": 42.0}, "dRPC": {"eth_blockNumber": 21.0}}},
         "freshness_race_eu": {
             "eth_mainnet_samples": [{
@@ -59,7 +59,7 @@ def _sample_lb(tier: str = "public", region_id: str | None = "na-ewr") -> dict:
             "dRPC": {"samples": 20, "success_rate": 1.0, "error_rate": 0.0, "jitter_p99_p50": 1.3},
         },
         "probes_status": [
-            {"region_id": "na-ewr", "city": "Newark", "country": "US", "cloud_provider": "GitHub-Actions-Azure", "asn": None, "status": "online"},
+            {"region_id": "na-ewr", "city": "N. Virginia", "country": "US", "cloud_provider": "GitHub-Actions-Azure", "asn": None, "status": "online"},
         ],
         "trend_7d": {"chain": "eth", "days": ["2026-12-19", "2026-12-20"], "p50_ms": {"BlockVectra": [45.0, 42.0], "dRPC": [23.0, 21.0]}},
     }
@@ -69,12 +69,12 @@ def _sample_lb(tier: str = "public", region_id: str | None = "na-ewr") -> dict:
 class TestIssue21Fixes(unittest.TestCase):
     def test_vantage_label_uses_real_region_and_falls_back_for_legacy(self) -> None:
         lb = _sample_lb(region_id="na-ewr")
-        self.assertEqual(ai.freshness_vantage_label(lb), "Newark (na-ewr) Vantage")
+        self.assertEqual(ai.freshness_vantage_label(lb), "N. Virginia (na-ewr) Vantage")
         idx = rh.render_index_html(lb)
-        self.assertIn("Newark (na-ewr) Vantage", idx)
+        self.assertIn("N. Virginia (na-ewr) Vantage", idx)
         self.assertNotIn("Live Head Freshness Race (EU Vantage", idx)
         md = ai.render_leaderboard_md(lb)
-        self.assertIn("Newark (na-ewr) Vantage", md)
+        self.assertIn("N. Virginia (na-ewr) Vantage", md)
 
         legacy = _sample_lb(region_id=None)
         self.assertEqual(ai.freshness_vantage_label(legacy), "EU Vantage")

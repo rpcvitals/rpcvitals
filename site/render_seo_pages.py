@@ -51,8 +51,12 @@ _NR = [("NR-01", "No internal infrastructure or private-repository traces in cod
 # ---------------------------------------------------------------- small helpers
 def _cfg(lb: dict[str, Any], cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     return {**rh.site_cfg(lb), **{k: v for k, v in (cfg or {}).items() if isinstance(v, str) and v.strip()}}
-def _cli(cfg: dict[str, Any]) -> str:
-    return str(cfg.get("cli_package") or "@rpcvitals/cli")
+def _cli_command(cfg: dict[str, Any]) -> str:
+    spec = cfg.get("cli_npx_spec") or "github:rpcvitals/rpcvitals"
+    return f"npx -y -p {spec} rpcvitals"
+def _workloads_command(lb: dict[str, Any], cli: str, chain: str = "eth") -> str:
+    matrix = lb.get("multichain_matrix") or {}
+    return f"{cli} workloads" + (f" --chain {chain}" if isinstance(matrix.get(chain), dict) else "")
 def _t(v: Any, unit: str = "", digits: int = 1, missing: str = "not measured yet") -> str:
     """Plain-text number for FAQ / description copy (never HTML)."""
     return missing if ai.num(v) is None else ai.fmt(v, unit, digits)
@@ -125,6 +129,17 @@ def _mode(lb: dict[str, Any]) -> str:
     return rh.human(ai.collection_mode(lb))
 def _rows(lb: dict[str, Any]) -> list[dict[str, Any]]:
     return list(lb.get("providers") or [])
+def _provider_commands(lb: dict[str, Any], cli: str, slug: str = "") -> list[str]:
+    """Use actual slugs from the snapshot so shell redirection syntax never appears in examples."""
+    rows = _rows(lb)
+    if not rows:
+        return []
+    target = slug or rh.provider_slug(next((r for r in rows if r.get("verify_curl")), rows[0]))
+    rival = next((s for s in map(rh.provider_slug, rows) if s != target), None)
+    commands = [f"{cli} verify {target}"]
+    if rival:
+        commands.append(f"{cli} compare {target} {rival}")
+    return commands
 def _snap_text(lb: dict[str, Any]) -> str:
     return rh.fmt_ts(lb.get("snapshot_timestamp_utc")) or "latest"
 def _org_same_as(cfg: dict[str, Any]) -> list[str]:
@@ -443,7 +458,9 @@ def _pricing_detail_section(lb: dict[str, Any], r: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- home
 def render_home_faq_section(lb: dict[str, Any], cfg: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     cfg, sm, hubs = _cfg(lb, cfg), _scoring_meta(lb), ai.hubs_of(lb)
-    o, cli = cfg["site_origin"], _cli(cfg)
+    o, cli = cfg["site_origin"], _cli_command(cfg)
+    examples = _provider_commands(lb, cli)
+    provider_hint = f" For a specific provider, run {' or '.join(examples)}." if examples else ""
     items = [ (f"How is the {cfg['brand_name']} 6-dim score calculated?",
          f"Each raw metric is mapped onto 0-100 between fixed, published best and worst anchors (log scale for latency and "
          f"cost). Dimension weights: {_weights_text(lb)}. Efficiency & Value uses verified published effective $/1M requests "
@@ -457,14 +474,14 @@ def render_home_faq_section(lb: dict[str, Any], cfg: dict[str, Any]) -> tuple[st
          "No. Paid / Production and Public / Free tiers are separate views measured under identical request rates and are never "
          "mixed or cross-ranked. Providers without a keyless public endpoint, or with only a documentation demo endpoint, are "
          "listed as not ranked rather than scored."), ("How can I reproduce or challenge a result?",
-         f"Run npx {cli} top, npx {cli} compare <providerA> <providerB> or npx {cli} verify <provider>, query the read-only Hosted "
+         f"Run {cli} top to see the leaderboard.{provider_hint} You can also query the read-only Hosted "
          f"MCP endpoint at {o}/mcp, or download the redacted evidence at {o}/api/v1/evidence/latest.jsonl. Corrections are "
          f"welcome via pull request at {cfg['public_repo_url']}; Paid-tier test keys go privately to {cfg['contact_email']} "
          "(never in a public PR).")]
     return _faq(items)
 def build_home_json_ld(lb: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     cfg = _cfg(lb, cfg)
-    o, brand, repo, cli = cfg["site_origin"], cfg["brand_name"], cfg["public_repo_url"], _cli(cfg)
+    o, brand, repo = cfg["site_origin"], cfg["brand_name"], cfg["public_repo_url"]
     org, site, src_id = {"@id": o + "/#organization"}, {"@id": o + "/#website"}, {"@id": o + "/#source-code"}
     free = {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
     ds = _dataset(lb, f"{brand} Global Web3 RPC Latency, Freshness & Real-Workload Leaderboard",
@@ -478,7 +495,8 @@ def build_home_json_ld(lb: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
              for i, r in enumerate(_rows(lb), 1)]
     _, faq_ld = render_home_faq_section(lb, cfg)
     cli_node: dict[str, Any] = {
-        "@type": "SoftwareApplication", "@id": o + "/#cli", "name": cli, "applicationCategory": "DeveloperApplication",
+        "@type": "SoftwareApplication", "@id": o + "/#cli", "name": cfg.get("cli_package") or "@rpcvitals/cli",
+        "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Windows, macOS, Linux (Node.js)", "url": repo, "license": f"{repo}/blob/main/LICENSE",
         "offers": free, "publisher": org,
         "description": f"Open-source {brand} command line: top, compare, pricing, recommend, workloads, probes, verify and evidence.",
@@ -509,7 +527,7 @@ def build_home_json_ld(lb: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
 # ---------------------------------------------------------------- /methodology/
 def render_methodology_html(lb: dict[str, Any]) -> str:
     cfg, sm, hubs = rh.site_cfg(lb), _scoring_meta(lb), ai.hubs_of(lb)
-    brand, o, cli, wl = cfg["brand_name"], cfg["site_origin"], _cli(cfg), _wl_cfg()
+    brand, o, cli, wl = cfg["brand_name"], cfg["site_origin"], _cli_command(cfg), _wl_cfg()
     tw = sm["tier_weights"]
     prior, min_cov = ai.fmt(sm["prior"]), ai.fmt(ai.num(sm["min_cov"]) * 100)
     preview = ai.is_baseline_preview(lb)
@@ -518,7 +536,7 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
                "response, consistency across read methods, reliability, and Real-Workload tasks such as deep archive reads and "
                f"wide eth_getLogs ranges. Methodology version <code>{rh.esc(sm['version'])}</code>; snapshot mode "
                f"<strong>{rh.esc(_mode(lb))}</strong>." + (" This snapshot is a baseline preview from a limited vantage set, not "
-               "live multi-cloud telemetry; numbers are replaced automatically once the full probe fleet reports." if preview else ""))
+               "live multi-region cloud telemetry; numbers are replaced automatically once the full probe fleet reports." if preview else ""))
     dim_rows = [f"<tr><td><strong>{rh.esc(label)}</strong></td><td>{_pct((tw.get('paid') or {}).get(sk))}</td>"
                 f"<td>{_pct((tw.get('public') or {}).get(sk))}</td><td class='l'>"
                 + rh.esc(", ".join(f"{m} ({ai.fmt(w * 100)}%)" for m, w in scoring.SUB_WEIGHTS.get(sk, {}).items()))
@@ -548,7 +566,7 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
     probes = [p for p in lb.get("probes_status") or [] if isinstance(p, dict)]
     probe_rows = [f"<tr><td><strong>{rh.esc(p.get('city'))}</strong></td>" + "".join(
         f"<td class='l'>{rh.esc(p.get(k)) or rh.NA}</td>" for k in ("cloud", "region", "asn", "status")) + "</tr>" for p in probes]
-    probe_sec = rh._section( f"2. Probe Network: {len(hubs) or 8}-City Third-Party Multi-Cloud",
+    probe_sec = rh._section( f"2. Probe Network: {len(hubs) or 8}-City Third-Party Cloud",
         _p(f"Hubs: {rh.esc(', '.join(hubs) or 'eight global cities')}. Every production probe runs on a mainstream third-party "
            "public cloud and never inside any benchmarked provider's own facility. Cloud, region and ASN are published so anyone "
            "can verify vantage independence, and NTP drift is tracked to bound freshness timing error. Requests are paced at the "
@@ -582,8 +600,8 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
     repro_sec = rh._section( f"{6 if gov_sec else 5}. Reproduce Every Number",
         _p("Everything on this site is generated from the same published snapshot. The open-source CLI and the read-only Hosted "
            "MCP endpoint return exactly the data rendered here, and the redacted evidence log allows full recomputation."),
-        _pre(f"npx {cli} top --limit 10", f"npx {cli} compare <providerA> <providerB>", f"npx {cli} workloads --chain eth",
-             f"npx {cli} verify <provider>", f"npx {cli} evidence --limit 10",
+        _pre(f"{cli} top --limit 10", *_provider_commands(lb, cli), _workloads_command(lb, cli),
+             f"{cli} evidence --limit 10",
              f"curl -sS -H 'Content-Type: application/json' -d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}' {o}/mcp"),
         _ul([f"<a href='{rh.esc(u)}'>{rh.esc(u)}</a> &mdash; {rh.esc(d)}" for u, d in ai.MACHINE_ENDPOINTS if "{" not in u][:10]),
         _p(rh.esc(ai.reproduce_text(cfg))))
@@ -639,7 +657,7 @@ def _coverage_matrix(lb: dict[str, Any], provs: list[str]) -> str:
     return rh._table(head, rows)
 def render_real_workload_html(lb: dict[str, Any]) -> str:
     cfg, wl = rh.site_cfg(lb), _wl_cfg()
-    brand, cli = cfg["brand_name"], _cli(cfg)
+    brand, cli = cfg["brand_name"], _cli_command(cfg)
     rows, provs = _rows(lb), ai.workload_providers(lb) or [str(r.get("provider")) for r in _rows(lb)]
     by_name = {str(r.get("provider")): r for r in rows}
     cols = [("success_pct", "%"), ("samples", ""), ("oldest_block", ""), ("max_block_span", ""), ("requests_1m", ""),
@@ -677,7 +695,7 @@ def render_real_workload_html(lb: dict[str, Any]) -> str:
     repro = rh._section( "3. Reproduce a Real-Workload Probe",
         _p("Set <code>RPC_URL</code> to any endpoint you want to test. The commands below are identical for every provider; the "
            "full probe definitions, expected results and cross-check dates live in the public workload configuration."),
-        _pre(f"npx {cli} workloads --chain eth",
+        _pre(_workloads_command(lb, cli),
              "curl -sS -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getLogs\","
              f"\"params\":[{{\"fromBlock\":\"{end_hex}\",\"toBlock\":\"{end_hex}\"}}]}}' \"$RPC_URL\"",
              "curl -sS -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_getBalance\","
@@ -717,7 +735,7 @@ def render_real_workload_html(lb: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- /providers/<slug>/
 def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: list[str] | None = None) -> str:
     cfg, r = rh.site_cfg(lb), rh._find_row(lb, prov)
-    brand, cli, o = cfg["brand_name"], _cli(cfg), cfg["site_origin"]
+    brand, cli, o = cfg["brand_name"], _cli_command(cfg), cfg["site_origin"]
     name, slug, path = str(r.get("provider")), rh.provider_slug(r), rh.provider_path(r)
     m, scores, hubs_ms, hubs = ai.provider_meta(lb, r), r.get("scores") or {}, r.get("hubs_ms") or {}, ai.hubs_of(lb)
     ranked = name in {str(x.get("provider")) for x in _rows(lb)}
@@ -789,8 +807,10 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
     vs_sec = rh._section("Head-to-Head With Every Other Provider", rh._table(
         ["Provider", "6-Dim Score", "Global P50", "<th class='l'>Comparison</th>"], vs_rows)) if vs_rows else ""
     cmd = r.get("verify_curl")
-    verify_sec = rh._section( "Verify Locally", _p("Run the exact command the probes use; the response must contain a result and no error."),
-        _pre(cmd) if cmd else "", _p(rh._verify_btn(cmd)), _pre(f"npx {cli} verify {slug}", f"npx {cli} top --limit 10"),
+    examples = _provider_commands(lb, cli, slug) if ranked else [f"{cli} pricing"]
+    verify_sec = rh._section("Verify Locally",
+        _p("Run the exact command the probes use. The response must contain a result and no error.") if cmd else "",
+        _pre(cmd) if cmd else "", _p(rh._verify_btn(cmd)) if cmd else "", _pre(*examples, f"{cli} top --limit 10"),
         _p(f"Raw samples: <a href='/api/v1/evidence/latest.jsonl'>evidence JSONL</a> &middot; official docs: "
            f"{rh._docs_link(r, 'Official Docs') or rh.NA} &middot; official pricing: {rh._pricing_link(r, 'Pricing') or rh.NA} "
            f"&middot; <a href='{rh.esc(cfg['public_repo_url'])}/issues/new?template=challenge-benchmark.yml' rel='noopener'>Challenge or correct on GitHub</a>"),
@@ -810,8 +830,9 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
             + (f"accepted eth_getLogs span is {_t(w.get('max_block_span'))} blocks" if ai.num(w.get("max_block_span")) is not None
                else "accepted eth_getLogs span is not measured yet")
             + f" and the estimated (lower-bound) 1M-block backfill time is {_t(w.get('backfill_1m_seconds'), ' s')}."), (f"How can I verify {name}'s results myself?",
-            f"Run npx {cli} verify {slug} to print the exact curl command the probes use, compare against any rival with npx {cli} "
-            f"compare, or recompute from the redacted evidence at {o}/api/v1/evidence/latest.jsonl.")]
+            f"Run {' or '.join(examples)}. You can also recompute the results from the redacted evidence at "
+            f"{o}/api/v1/evidence/latest.jsonl." if ranked else
+            f"Run {cli} pricing to compare the published rates with the provider's pricing page.")]
     desc = _fit([f"{name} RPC benchmark: 6-dim score {ai.fmt(score)}/100, global P50 {_t(p50, ' ms')} across {len(hubs) or 8} "
                  f"third-party cloud hubs, freshness {_t(r.get('total_data_freshness_ms'), ' ms')}.", "Deep archive and chains."]
                 if score is not None else [f"{name} Web3 RPC benchmark page: not scored in the {lb.get('tier', 'public')} tier of this snapshot"
@@ -837,7 +858,7 @@ def _indef_article(word: str) -> str:
     return "an" if first and first in "aeiou" else "a"
 def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: list[str] | None = None) -> str:
     cfg, chain = rh.site_cfg(lb), str(chain)
-    brand, cli = cfg["brand_name"], _cli(cfg)
+    brand, cli = cfg["brand_name"], _cli_command(cfg)
     label, path, cat, chains = _chain_name(chain), rh.chain_path(chain), _catalog(chain), rh.all_chains(lb)
     p50 = (lb.get("multichain_matrix") or {}).get(chain) or {}
     rows = _rows(lb)
@@ -877,6 +898,7 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
                           "<p class='empty'>No materialized comparison between two providers that both support this chain yet.</p>",
                           _p("Full head-to-head pages compare all six dimensions, hub latency and Real-Workload results."))
     evm = str(cat.get("rpc_family") or "evm").lower() == "evm"
+    workloads = _workloads_command(lb, cli, chain)
     repro = rh._section( "Reproduce With Standard JSON-RPC",
         _p(f"Set <code>RPC_URL</code> to any {rh.esc(label)} endpoint. The first call must return "
            f"<code>{rh.esc(cat.get('chain_id_hex') or 'the chain ID')}</code>; the second returns the head block used for the "
@@ -886,7 +908,7 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
              "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_chainId\",\"params\":[]}' \"$RPC_URL\"",
              "curl -sS -w ' ttfb=%{time_starttransfer}s\\n' -H 'Content-Type: application/json' -d "
              "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_blockNumber\",\"params\":[]}' \"$RPC_URL\"",
-             f"npx {cli} workloads --chain {chain}") if evm else _pre(f"npx {cli} workloads --chain {chain}"))
+             workloads) if evm else _pre(workloads))
     others = rh._section("Other Benchmarked Chains", _nav(
         [(rh.chain_path(c), rh._chain_icon(c) + rh.esc(_chain_name(c))) for c in chains if c != chain], "Chains") or
         "<p class='empty'>No other chains in this snapshot.</p>", _p("<a href='/chains/'>&larr; All chains</a> &middot; "
@@ -903,8 +925,7 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
             "Every configured public endpoint receives the same eth_chainId-verified head probe at the same rate. A wrong chain ID, "
             "an error object or a timeout means the chain is not counted as supported for that provider."),
            (f"How can I test {_indef_article(label)} {label} endpoint myself?",
-            f"Send eth_chainId and eth_blockNumber as JSON-RPC POST requests to the endpoint, or run npx {cli} workloads --chain "
-            f"{chain} to fetch the published per-chain results.")]
+            f"Run {workloads} to fetch the published workload results. The JSON-RPC checks above let you test your own endpoint.")]
     desc = _fit([f"{label} RPC providers compared: {n_ok} of {len(rows)} measured working, head P50 "
                  f"{('from ' + ai.fmt(v(fastest), ' ms')) if fastest else 'not measured yet'},",
                  "eth_chainId-verified support and reproducible curl commands."])

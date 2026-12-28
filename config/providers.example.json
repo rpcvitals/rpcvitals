@@ -12,7 +12,7 @@
   ],
   "probe_regions": [
     {"id": "eu-fra", "city": "Frankfurt", "country": "DE", "continent": "EU", "cloud_hint": "third-party-vps"},
-    {"id": "na-ewr", "city": "Newark", "region": "ewr", "country": "US", "continent": "NA", "cloud_hint": "third-party-vps"},
+    {"id": "na-ewr", "city": "N. Virginia", "region": "us-east-1", "country": "US", "continent": "NA", "cloud_hint": "third-party-cloud"},
     {"id": "na-sjc", "city": "San Jose", "country": "US", "continent": "NA", "cloud_hint": "third-party-vps"},
     {"id": "ap-sin", "city": "Singapore", "country": "SG", "continent": "AS", "cloud_hint": "third-party-vps"},
     {"id": "ap-nrt", "city": "Tokyo", "country": "JP", "continent": "AS", "cloud_hint": "third-party-vps"},

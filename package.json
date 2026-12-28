@@ -1,0 +1,14 @@
+{
+  "name": "rpcvitals",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "rpcvitals": "./packages/cli-mcp/bin/rpcvitals.mjs",
+    "rpcvitals-mcp": "./packages/cli-mcp/bin/rpcvitals-mcp.mjs"
+  },
+  "files": ["packages/cli-mcp/bin/"]
+}

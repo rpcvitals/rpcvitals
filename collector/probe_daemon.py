@@ -15,7 +15,6 @@ import argparse
 import concurrent.futures
 import contextlib
 import datetime as dt
-import functools
 import hashlib
 import http.client
 import json
@@ -38,6 +37,7 @@ SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import http_pool  # noqa: E402
 import probe_lib as lib  # noqa: E402
 import sanitizer as _ext_sanitizer  # noqa: E402  - hard dependency (NR-06): missing sanitizer = refuse to start
 
@@ -54,16 +54,11 @@ DEEP_ARCHIVE_BLOCK = hex(1_000_000)
 MAX_RPC_RESP_BYTES = 8 * 1024 * 1024
 REGION_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,31}")
 TOKEN_ENV_RE = re.compile(r"RPCVITALS_[A-Z0-9_]*TOKEN")
-_HTTP_POOL: dict[tuple[str, str, int], list[http.client.HTTPConnection]] = {}  # idle Keep-Alive sockets per origin
-_HTTP_POOL_LOCK = threading.Lock()
-_HTTP_POOL_IDLE_MAX = 4
-_RETRYABLE_ERRORS = (ConnectionError, http.client.BadStatusLine, ssl.SSLEOFError, ssl.SSLZeroReturnError)
 # One flaky connection (truncated body, read timeout, reset) is a failed sample, never a lost round.
 _TRANSPORT_ERRORS = (http.client.IncompleteRead, http.client.HTTPException, TimeoutError, OSError, ValueError)
 _HEX_RE = re.compile(r"0x[0-9a-fA-F]{1,64}")
 RpcResult = tuple[bool, Any, "str | None", float]  # (ok, result, error, rtt_ms)
 RpcFn = Callable[[str, str, list[Any]], RpcResult]
-_tls_ctx = functools.lru_cache(maxsize=1)(lib.tls13_context)  # one verified TLS 1.3 context, built lazily
 
 _SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|apikey|token|secret|password|passwd|authorization|auth|bearer|private[_-]?key)")
 # Defence in depth behind the shared sanitizer: header-shaped secrets first, then URL/token shapes.
@@ -165,59 +160,26 @@ def _scrub_error(err: Any, urls: list[str]) -> str | None:
     return _redact_str(_ext_sanitizer.sanitize_text(text))[:160]
 
 
-def _http_post(key: tuple[str, str, int], target: str, body: bytes, timeout: float,
-               retry: bool = True) -> tuple[int, bytes, float]:
-    """One POST on an exclusively checked-out Keep-Alive connection of ``key`` (http.client: no env proxies, 3xx
-    never followed); a dropped connection (e.g. an idle socket closed by the peer) is retried once on a fresh one."""
-    with _HTTP_POOL_LOCK:
-        idle = _HTTP_POOL.get(key) if retry else None
-        conn = idle.pop() if idle else None
-    if conn is None:
-        conn = (http.client.HTTPSConnection(key[1], key[2], timeout=timeout, context=_tls_ctx()) if key[0] == "https"
-                else http.client.HTTPConnection(key[1], key[2], timeout=timeout))
-    elif conn.sock is not None:
-        conn.sock.settimeout(timeout)
-    t0 = time.monotonic()
-    try:
-        conn.request("POST", target, body=body,
-                     headers={"Content-Type": "application/json", "User-Agent": lib.USER_AGENT})
-        resp = conn.getresponse()
-        data = resp.read(MAX_RPC_RESP_BYTES + 1)
-    except BaseException as exc:
-        conn.close()
-        if retry and isinstance(exc, _RETRYABLE_ERRORS):
-            return _http_post(key, target, body, timeout, retry=False)
-        raise
-    rtt = (time.monotonic() - t0) * 1000.0
-    with _HTTP_POOL_LOCK:  # pool only a fully drained keep-alive socket
-        idle = _HTTP_POOL.setdefault(key, [])
-        keep = resp.isclosed() and not resp.will_close and len(idle) < _HTTP_POOL_IDLE_MAX
-        if keep:
-            idle.append(conn)
-    if not keep:
-        conn.close()
-    return resp.status, data, rtt
-
-
 def _rpc_post(url: str, method: str, params: list[Any], timeout: float = 20.0) -> RpcResult:
     """One real JSON-RPC POST with NR-07 validation (``"result": null`` fails). Transport policy: https only (loopback http for
-    offline tests), TLS 1.3, no env proxies, 3xx never followed; Keep-Alive reused per (scheme, host, port)."""
+    offline tests), TLS 1.3, no env proxies, 3xx never followed; bounded Keep-Alive pool with 64 KiB streaming reads."""
     t0 = time.monotonic()
     try:
         parts = urllib.parse.urlsplit(url)  # scheme already lower-cased by urlsplit
         if not lib.endpoint_transport_ok(url) or parts.scheme not in ("http", "https"):
             return False, None, "plaintext_endpoint_forbidden", 0.0
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
-        key = (parts.scheme, parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80))
-        target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-        status, data, rtt = _http_post(key, target, body, timeout)
+        status, raw, err_kind, _timed_out, rtt = http_pool.get_default_pool().post_json(
+            url, body, timeout=timeout, user_agent=lib.USER_AGENT, max_body_bytes=MAX_RPC_RESP_BYTES,
+        )
     except _TRANSPORT_ERRORS as exc:
         return False, None, f"transport:{type(exc).__name__}", (time.monotonic() - t0) * 1000.0
+    if err_kind == "response_too_large":
+        return False, None, "response_too_large", rtt
+    if err_kind is not None or status is None:
+        return False, None, f"transport:{err_kind or 'unknown'}", rtt
     if not 200 <= status < 300:
         return False, None, f"http_{status}", rtt
-    if len(data) > MAX_RPC_RESP_BYTES:
-        return False, None, "response_too_large", rtt
-    raw = data.decode("utf-8", errors="replace")
     ok, err = lib.validate_jsonrpc_payload(raw)
     if not ok:
         return False, None, err, rtt

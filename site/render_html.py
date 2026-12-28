@@ -49,7 +49,7 @@ PRESETS = [("balanced", "Balanced (Official)", {k: w for k, _, w in ai.DIMENSION
            ("value", "Cost-Optimized", dict(zip(_DIM_KEYS, (20, 10, 10, 10, 15, 35)))),
            ("low-latency", "Low-Latency Trading", dict(zip(_DIM_KEYS, (40, 25, 15, 10, 10, 0)))),
            ("archive", "Archive & Indexer", dict(zip(_DIM_KEYS, (10, 5, 15, 30, 25, 15))))]
-LABELS = {"baseline_preview": "Baseline Preview", "live_multi_cloud": "Live Multi-Cloud",
+LABELS = {"baseline_preview": "Baseline Preview", "live_multi_cloud": "Live Multi-Region",
           "demo_endpoint_not_production": "Docs demo endpoint (not production tier)",
           "no_keyless_public_endpoint": "Requires API key (no keyless public endpoint)"}
 NOT_MEASURED, UNSUPPORTED = "Not measured yet", "Unsupported"
@@ -421,7 +421,7 @@ def _status_pill(lb: dict[str, Any]) -> str:
     if ai.is_baseline_preview(lb):
         head = ['<span class="pill-seg">BASELINE PREVIEW</span>', '<span class="pill-seg">Single-Vantage</span>']
         return (f'    <a class="status-pill" href="/status/" title="Single-Vantage Baseline Preview (not live {n}-city '
-                'multi-cloud): numbers come from one vantage point."><span class="pill-dot" aria-hidden="true"></span>'
+                'multi-region cloud): numbers come from one vantage point."><span class="pill-dot" aria-hidden="true"></span>'
                 + "".join(head + segs) + "</a>")
     mode_lbl = ("SINGLE-HUB" if on == 1 else ("MULTI-HUB" if 1 < on < n else human(ai.collection_mode(lb)).upper()))
     head = ['<span class="pill-seg">LIVE</span>', f'<span class="pill-seg">{esc(mode_lbl)}</span>']
@@ -731,7 +731,7 @@ def render_index_html(lb: dict[str, Any], paid_lb: dict[str, Any] | None = None)
         '<span class="cb-text"></span><a class="cb-go" href="/compare/" hidden>Compare A vs B &rarr;</a>'
         '<button type="button" class="cb-clear" aria-label="Clear compare selection">Clear</button></div>'])
     return _page(f"{cfg['brand_name']} — Web3 RPC Latency & Freshness Benchmark",
-                 f"Independent Web3 RPC benchmark across {len(hubs) or 8} multi-cloud hubs: 6-dim score, head freshness, "
+                 f"Independent Web3 RPC benchmark across {len(hubs) or 8} third-party cloud hubs: 6-dim score, head freshness, "
                  "eth_getLogs backfill and open verify commands.",
                  "/", body, ld, lb=lb, og_image="/og/home.png", current="/")
 
@@ -965,15 +965,15 @@ def render_status_html(lb: dict[str, Any]) -> str:
             f'<span class="meta-item">Mode: {esc(human(ai.collection_mode(lb)))}</span>'
             '<span class="meta-item"><a href="/">&larr; Back to leaderboard</a></span>')
     head = [_sort_th("City")] + [_sort_th(h, "l") for h in ("Cloud", "Region", "ASN", "Last Heartbeat (UTC)")]
-    body = [_section(f"{len(cities)}-City Third-Party Multi-Cloud Probes", "<p class='note'>Every probe runs on a mainstream "
+    body = [_section(f"{len(cities)}-City Third-Party Cloud Probes", "<p class='note'>Every probe runs on a mainstream "
                      "third-party public cloud, never inside any benchmarked provider's own facility. Cloud, region and ASN are "
                      "published for independent verification; NTP drift bounds freshness timing error (green &le;5 ms, yellow "
                      "&le;50 ms). See <a href='/methodology/'>methodology</a> for scoring rules and <a href='/providers/'>providers</a> "
                      "for per-endpoint telemetry.</p>", _filter("probes", "Filter probes"),
                      _table(head + [_sort_th("NTP Drift"), _sort_th("Health", "l")], trs, "probes"), NA_FOOTNOTE)]
-    return _seo_page(lb, "Multi-Cloud Probe Fleet Status", f"{cfg['brand_name']} — Third-Party Probe Fleet Status", meta, "/status/",
+    return _seo_page(lb, "Third-Party Cloud Probe Fleet Status", f"{cfg['brand_name']} — Third-Party Probe Fleet Status", meta, "/status/",
                      [("Probes", "/status/")],
-                     f"Live health status of the {len(cities)} third-party multi-cloud Web3 RPC benchmark probes: cloud, region, "
+                     f"Live health status of the {len(cities)} third-party cloud Web3 RPC benchmark probes: cloud, region, "
                      "ASN, heartbeat UTC and NTP drift.", body, "/status/", og_image="/og/status.png")
 
 def render_404_html(lb: dict[str, Any] | None = None) -> str:

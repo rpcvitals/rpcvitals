@@ -19,7 +19,7 @@
 ### `NR-04` No Selective Publication or Anti-Neutral Gating
 - Release gates are anchored strictly on objective engineering criteria: third-party probe precision, Paid/Public tier isolation, reproducible verification commands, and redacted raw evidence — never on any provider's leaderboard rank.
 
-### `NR-05` Third-Party Multi-Cloud Probes & Strict Tier Isolation
+### `NR-05` Third-Party Cloud Probes & Strict Tier Isolation
 - Production probes target 8 global hubs (`Frankfurt`, `Newark`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted on mainstream third-party public clouds (DigitalOcean, Vultr, Linode, AWS, etc.) and never inside any benchmarked provider's own facility.
 - `config/providers*.json` must declare `probe_regions` (`>= 8` cities including `Seoul`), `forbidden_clouds`, and `tier_policy`. Cloud vendor, region, and ASN are disclosed publicly on `/status/`.
 - `Paid / Production` and `Public / Free` tiers are measured, aggregated, and published on strictly separate tracks.
@@ -36,7 +36,7 @@
 ### `NR-08` Independent Brand, DNS, Zero-History Public Repository & Transparent Disclosure
 - **Domain & DNS Independence**: `https://rpcvitals.com` is the sole canonical origin (`www.rpcvitals.com`, `rpcvitals.org`, and `rpcvitals.io` 301-redirect to apex) operated on an independent Cloudflare account and nameservers separate from any benchmarked provider.
 - **Zero-History Public Release**: Public repository releases start from a clean, audited genesis snapshot at `https://github.com/rpcvitals/rpcvitals`.
-- **Transparent Disclosure**: Every page footer and `/llms.txt` prominently discloses the independent multi-cloud probe methodology, Paid vs Public isolation, infrastructure stewardship, and equal PR correction / private test-key submission channels for all providers.
+- **Transparent Disclosure**: Every page footer and `/llms.txt` prominently discloses the independent third-party cloud probe methodology, Paid vs Public isolation, infrastructure stewardship, and equal PR correction / private test-key submission channels for all providers.
 
 ## Running the Automated Gate
 

@@ -3,12 +3,17 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -46,7 +51,44 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             self.assertEqual(body["region_id"], "eu-fra")
             kinds = {rec["kind"] for rec in body["records"]}
             self.assertTrue({"heartbeat", "latency"} <= kinds)
+            hb = next(rec for rec in body["records"] if rec["kind"] == "heartbeat")
+            self.assertIsNone(hb["ntp_offset_ms"])
             self.assertNotIn(tok, r_ok["body"])
+
+    def test_invoker_isolates_incomplete_read_and_all_failed_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            sink = pathlib.Path(td)
+            urls = {f"r{i}": f"https://r{i}.example/" for i in range(8)}
+
+            def flaky_invoke(rid: str, _url: str, _tok: str, _to: float):
+                if rid == "r0":
+                    raise http.client.IncompleteRead(b"partial")
+                return rid, [{"kind": "heartbeat", "region_id": rid, "ts_utc": "2026-12-27T22:00:00Z"}], None
+
+            ok_n, fail_n = invoker.run_all(urls, "tok", sink, invoker=flaky_invoke)
+            self.assertEqual((ok_n, fail_n), (7, 1))
+            self.assertEqual(len(list(sink.glob("*.jsonl"))), 7)
+
+            with mock.patch.dict(os.environ, {
+                "RPCVITALS_LAMBDA_URLS": json.dumps({"r0": "https://r0.example/"}),
+                "RPCVITALS_LAMBDA_TOKEN": "tok",
+            }, clear=False), mock.patch.object(invoker, "invoke_one", return_value=("r0", None, "TimeoutError")):
+                self.assertEqual(invoker.main(["--sink-dir", td]), 2)
+                self.assertEqual(invoker.main(["--sink-dir", td, "--allow-all-failed"]), 0)
+
+    def test_invoker_rejects_oversized_response(self) -> None:
+        class _BigResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_a):
+                return False
+            def read(self, n: int = -1) -> bytes:
+                return b"x" * (n if n > 0 else 1024)
+
+        with mock.patch.object(invoker.urllib.request, "urlopen", return_value=_BigResp()), \
+             mock.patch.object(invoker, "MAX_RESPONSE_BYTES", 64):
+            rid, recs, err = invoker.invoke_one("eu-fra", "https://lambda.example/", "tok")
+        self.assertEqual((rid, recs, err), ("eu-fra", None, "response_too_large"))
 
     def test_invoker_skips_when_unconfigured_and_isolates_region_failures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -75,23 +117,23 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
         self.assertIn("8-Hub Avg / P50", rh.render_index_html(full_lb))
         self.assertIn("8-Hub Avg | 8-Hub P50", ai.render_leaderboard_md(full_lb))
 
-        # 1 measured hub -> honest 1/8-Hub (Newark) P50, no fake "8-Hub" and no duplicated "19.7 / 19.7 ms"
+        # 1 measured hub -> honest 1/8-Hub (N. Virginia) P50, no fake "8-Hub" and no duplicated "19.7 / 19.7 ms"
         one_hub_doc = dict(base_doc, kind="aggregate_snapshot", collection_mode="probe_fleet_aggregate",
-                           competitor_8hub_post_p50_ms={"Newark": {"dRPC": 19.7, "PublicNode": 39.5}})
+                           competitor_8hub_post_p50_ms={"N. Virginia": {"dRPC": 19.7, "PublicNode": 39.5}})
         one_hub_doc["probes_status"] = [
-            {"city": "Newark", "status": "online"},
+            {"city": "N. Virginia", "status": "online"},
             *[{"city": c, "status": "stale"} for c in ("Frankfurt", "San Jose", "Singapore", "Tokyo", "Seoul", "Sydney", "Sao Paulo")],
         ]
         one_lb = leaderboard.compute_leaderboard(one_hub_doc, cfg=cfg)
         one_html = rh.render_index_html(one_lb)
-        self.assertIn("1/8-Hub (Newark) P50", one_html)
+        self.assertIn("1/8-Hub (N. Virginia) P50", one_html)
         self.assertIn("SINGLE-HUB", one_html)
         self.assertNotIn("19.7 / 19.7 ms", one_html)
         self.assertIn("1/8-Hub Avg | 1/8-Hub P50", ai.render_leaderboard_md(one_lb))
 
         # 4 measured hubs -> honest 4/8-Hub Avg / P50
         four_hub_doc = dict(one_hub_doc, competitor_8hub_post_p50_ms={
-            c: {"dRPC": 20.0 + i, "PublicNode": 35.0 + i} for i, c in enumerate(("Frankfurt", "Newark", "Singapore", "Tokyo"))
+            c: {"dRPC": 20.0 + i, "PublicNode": 35.0 + i} for i, c in enumerate(("Frankfurt", "N. Virginia", "Singapore", "Tokyo"))
         })
         four_lb = leaderboard.compute_leaderboard(four_hub_doc, cfg=cfg)
         self.assertIn("4/8-Hub Avg / P50", rh.render_index_html(four_lb))
@@ -104,6 +146,265 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
         self.assertNotIn("8-Hub Avg / P50", zero_html)
         self.assertIn("Latency P50", zero_html)
         self.assertNotIn("8-Hub Avg | 8-Hub P50", ai.render_leaderboard_md(zero_lb))
+
+    def test_lambda_zip_bundle_imports_cleanly_in_isolated_env(self) -> None:
+        packager = REPO_ROOT / "scripts" / "package_lambda.py"
+        self.assertTrue(packager.is_file(), "scripts/package_lambda.py must exist in both private and public repos")
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = pathlib.Path(td)
+            zip_path = td_path / "rpcvitals-lambda.zip"
+            isolated_dir = td_path / "isolated"
+            isolated_dir.mkdir()
+
+            pack_proc = subprocess.run(
+                [sys.executable, str(packager), str(REPO_ROOT), str(zip_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(pack_proc.returncode, 0, msg=f"pack failed: {pack_proc.stderr}")
+            self.assertTrue(zip_path.is_file())
+
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("collector/http_pool.py", names)
+                self.assertIn("collector/workload_probe.py", names)
+                zf.extractall(isolated_dir)
+
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "PYTHONPATH": str(isolated_dir),
+            }
+            import_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import lambda_probe, probe_daemon, probe_lib, http_pool, freshness_engine, sanitizer, workload_probe; "
+                        "assert lambda_probe.handler({'headers': {}})['statusCode'] == 403"
+                    ),
+                ],
+                cwd=str(isolated_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                import_proc.returncode,
+                0,
+                msg=f"isolated import failed:\nstdout={import_proc.stdout}\nstderr={import_proc.stderr}",
+            )
+            self.assertNotIn("ModuleNotFoundError", import_proc.stderr)
+
+    def test_lambda_zip_isolated_e2e_concurrent_real_handler(self) -> None:
+        packager = REPO_ROOT / "scripts" / "package_lambda.py"
+        self.assertTrue(packager.is_file(), "scripts/package_lambda.py must exist in both private and public repos")
+
+        req_count = 0
+        req_lock = threading.Lock()
+
+        class _LocalRpcHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_POST(self):
+                nonlocal req_count
+                length = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(length) or b"{}")
+                method = req.get("method")
+                with req_lock:
+                    req_count += 1
+                if method == "eth_getLogs":
+                    result = []
+                elif method == "eth_blockNumber":
+                    result = "0x123456"
+                else:
+                    result = "0x01"
+                body = json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "result": result}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _LocalRpcServer(ThreadingHTTPServer):
+            daemon_threads = True
+            block_on_close = False
+
+            def handle_error(self, request, client_address):
+                pass
+
+        server = _LocalRpcServer(("127.0.0.1", 0), _LocalRpcHandler)
+        srv_thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        srv_thread.start()
+        try:
+            rpc_url = f"http://127.0.0.1:{server.server_address[1]}/rpc"
+            with tempfile.TemporaryDirectory() as td:
+                td_path = pathlib.Path(td)
+                zip_path = td_path / "rpcvitals-lambda.zip"
+                isolated_dir = td_path / "isolated"
+                isolated_dir.mkdir()
+
+                pack_proc = subprocess.run(
+                    [sys.executable, str(packager), str(REPO_ROOT), str(zip_path)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(pack_proc.returncode, 0, msg=f"pack failed: {pack_proc.stderr}")
+
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    zf.extractall(isolated_dir)
+
+                # Point the unpacked Lambda config exclusively at our real local JSON-RPC server.
+                local_cfg = {
+                    "probe_regions": [
+                        {"id": "eu-fra", "city": "Frankfurt", "country": "DE", "continent": "EU"},
+                    ],
+                    "default_post_methods": [
+                        {
+                            "name": "eth_blockNumber",
+                            "body": '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                        }
+                    ],
+                    "providers": [
+                        {
+                            "name": "LocalA",
+                            "slug": "local-a",
+                            "public_eth_url": rpc_url,
+                        },
+                        {
+                            "name": "LocalB",
+                            "slug": "local-b",
+                            "public_eth_url": rpc_url,
+                        },
+                    ],
+                }
+                (isolated_dir / "config" / "providers.example.json").write_text(
+                    json.dumps(local_cfg), encoding="utf-8"
+                )
+                local_workloads = {
+                    "deep_archive_probes": {
+                        "eth": [
+                            {
+                                "depth": "1m",
+                                "block_hex": "0xf4240",
+                                "method": "eth_getBalance",
+                                "params": ["0x00000000219ab540356cbb839cbe05303d7705fa", "{block}"],
+                                "expected_result": "0x01",
+                            }
+                        ]
+                    },
+                    "getlogs_backfill": {
+                        "span_ladder": [1000, 100],
+                        "chains": {
+                            "eth": {
+                                "end_block_hex": "0xf4240",
+                                "address": "0x00000000219ab540356cbb839cbe05303d7705fa",
+                            }
+                        },
+                    },
+                }
+                (isolated_dir / "config" / "workloads.json").write_text(
+                    json.dumps(local_workloads), encoding="utf-8"
+                )
+
+                tok = "-".join(("iso", "e2e", "token", "0001"))
+                runner_code = """
+import concurrent.futures
+import json
+import os
+import pathlib
+import sys
+import threading
+
+isolated = pathlib.Path(sys.argv[1]).resolve()
+repo_root = pathlib.Path(sys.argv[2]).resolve()
+tok = sys.argv[3]
+
+# Under python3 -I, neither cwd nor PYTHONPATH is on sys.path; add only the unpacked ZIP dir.
+assert all(str(repo_root) not in str(pathlib.Path(p).resolve()) for p in sys.path if p), sys.path
+sys.path.insert(0, str(isolated))
+
+import lambda_probe
+import http_pool
+import workload_probe
+
+for mod in (lambda_probe, http_pool, workload_probe):
+    mod_path = pathlib.Path(mod.__file__).resolve()
+    assert str(mod_path).startswith(str(isolated)), f"{mod.__name__} loaded from outside zip: {mod_path}"
+
+def _fd_count() -> int:
+    for p in ("/dev/fd", "/proc/self/fd"):
+        if os.path.isdir(p):
+            return len(os.listdir(p))
+    return -1
+
+base_threads = threading.active_count()
+base_fds = _fd_count()
+
+def _invoke(_idx: int) -> dict:
+    return lambda_probe.handler({"headers": {"Authorization": "Bearer " + tok}})
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+    results = list(ex.map(_invoke, range(3)))
+
+http_pool.close_all()
+
+assert len(results) == 3
+for r in results:
+    assert r["statusCode"] == 200, r
+    body = json.loads(r["body"])
+    assert body["ok"] is True, body
+    assert body["region_id"] == "eu-fra", body
+    kinds = {rec["kind"] for rec in body["records"]}
+    assert {"heartbeat", "latency", "workload"} <= kinds, kinds
+    lat_recs = [rec for rec in body["records"] if rec["kind"] == "latency"]
+    assert len(lat_recs) >= 2 and all(rec["ok"] and rec["samples"] == 2 for rec in lat_recs), lat_recs
+    wl_recs = [rec for rec in body["records"] if rec["kind"] == "workload"]
+    assert len(wl_recs) >= 4 and all(rec["ok"] for rec in wl_recs), wl_recs
+
+assert threading.active_count() == base_threads, (
+    f"thread leak: before={base_threads}, after={threading.active_count()}"
+)
+after_fds = _fd_count()
+if base_fds >= 0:
+    assert after_fds <= base_fds, f"fd leak: before={base_fds}, after={after_fds}"
+"""
+                env = {
+                    "PATH": os.environ.get("PATH", ""),
+                    "RPCVITALS_LAMBDA_TOKEN": tok,
+                    "REGION_ID": "eu-fra",
+                    "SAMPLES": "2",
+                    "FRESHNESS_SECS": "0",
+                    "RUN_WORKLOAD": "1",
+                }
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-c", runner_code, str(isolated_dir), str(REPO_ROOT), tok],
+                    cwd=str(isolated_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    msg=f"isolated -I e2e failed:\nstdout={proc.stdout}\nstderr={proc.stderr}",
+                )
+                self.assertNotIn("ImportError", proc.stderr)
+                self.assertNotIn("ModuleNotFoundError", proc.stderr)
+                self.assertGreaterEqual(req_count, 12, "expected real JSON-RPC HTTP traffic from _stdlib_bench + workload")
+        finally:
+            server.shutdown()
+            server.server_close()
+            srv_thread.join(timeout=2.0)
 
 
 if __name__ == "__main__":

@@ -230,13 +230,15 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
     # 5. Free Tier & Public-only coverage
     p_rows = [r for r in (pdoc.get("providers") or []) if isinstance(r, dict)]
     keyless_n = len(lb.get("providers") or [])
-    paid_free = [r for r in p_rows if r.get("has_paid_tier", True) and r.get("free_allowance")]
+    paid_free = [r for r in p_rows if r.get("has_paid_tier", True) and (ai.num(r.get("free_included_units")) or 0) > 0]
     pub_only = [r for r in p_rows if not r.get("has_paid_tier", True)]
+    pf_pub_verb = "publishes" if len(paid_free) == 1 else "publish"
+    pf_list_verb = "lists" if len(paid_free) == 1 else "list"
     pub_verb = "offers" if len(pub_only) == 1 else "offer"
-    headline = (f"{_plural(len(paid_free), 'commercial RPC provider')} publish a free tier alongside "
+    headline = (f"{_plural(len(paid_free), 'commercial RPC provider')} {pf_pub_verb} a free tier alongside "
                 f"{_plural(len(pub_only), 'community public-only endpoint')} and "
                 f"{_plural(keyless_n, 'benchmarked keyless public endpoint')}.")
-    quote = (f"In the {as_of} {cfg['brand_name']} snapshot, {_plural(len(paid_free), 'commercial provider')} list "
+    quote = (f"In the {as_of} {cfg['brand_name']} snapshot, {_plural(len(paid_free), 'commercial provider')} {pf_list_verb} "
              f"explicit free allowances (with documented rate limits and getLogs caps), while "
              f"{_plural(len(pub_only), 'community public-only provider')} {pub_verb} $0 access with no paid SLA. "
              "Paid and keyless Public tiers are never cross-ranked.")
@@ -384,6 +386,7 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         "repository": str(cfg.get("public_repo_url") or ""),
         "methodology_url": f"{origin}/methodology/",
         "disclosure": ai.DISCLOSURE,
+        "stewardship_disclosure": cfg.get("stewardship_disclosure"),
         "count": len(stats),
         "by_slug": {s["slug"]: s["api_url"] for s in stats},
         "stats": stats,

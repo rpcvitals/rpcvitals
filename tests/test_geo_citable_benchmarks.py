@@ -181,7 +181,7 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
             "providers": [{
                 "provider": "SoloRPC", "has_paid_tier": True, "verified": True,
                 "effective_usd_per_1m_mix": 1.38, "usd_per_1m_getlogs": 3.0,
-                "free_allowance": "30M CU / mo",
+                "free_allowance": "30M CU / mo", "free_included_units": 30_000_000,
                 "preset_monthly_usd": {"defi_bot": 58.5, "indexer": 24.0},
             }],
         }
@@ -192,6 +192,9 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
         self.assertNotIn("range from", span["quote"])
         self.assertIn("1 measured provider.", span["headline"])
         self.assertIn("1 measured keyless Public provider", span["quote"])
+        free_stat = by_slug["rpc-free-tier-coverage"]
+        self.assertIn("1 commercial RPC provider publishes a free tier", free_stat["headline"])
+        self.assertIn("1 commercial provider lists explicit free allowances", free_stat["quote"])
         for slug, doc in by_slug.items():
             combined = doc["headline"] + " " + doc["quote"]
             for bad in ("1 measured providers", "1 keyless Public providers", "1 verified commercial providers",
@@ -218,6 +221,15 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
         self.assertEqual(props["MCP"], "https://rpcvitals.com/.well-known/mcp.json")
         headers = (self.out / "_headers").read_text(encoding="utf-8")
         self.assertIn("/apis.json\n", headers)
+
+    def test_citable_free_tier_excludes_zero_free_units_and_apis_include_stewardship(self) -> None:
+        citable = json.loads((self.out / "api" / "citable.json").read_text(encoding="utf-8"))
+        free_stat = next(s for s in citable["stats"] if s["slug"] == "rpc-free-tier-coverage")
+        # Tenderly ("No Node RPC on Free", free_included_units=0) must not be counted as a commercial free tier.
+        self.assertEqual(free_stat["value"]["commercial_with_free_tier"], 6)
+        for rel in ("api/citable.json", "api/v1/pricing.json", "api/v1/workloads.json", "api/v1/probes.json"):
+            doc = json.loads((self.out / rel).read_text(encoding="utf-8"))
+            self.assertTrue(doc.get("stewardship_disclosure"), f"missing stewardship_disclosure in {rel}")
 
 
 if __name__ == "__main__":

@@ -146,6 +146,51 @@ class TestRenderHtml(unittest.TestCase):
         for cmd in (r["verify_curl"] for r in self.lb["providers"]):
             self.assertIn(f'data-cmd="{html.escape(cmd, quote=True)}"', out)
 
+    def test_reproduction_faq_matches_json_ld_and_keeps_package_identity(self) -> None:
+        out = rh.render_index_html(self.lb)
+        graph = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', out, re.S).group(1))["@graph"]
+        app = next(n for n in graph if n.get("@id", "").endswith("/#cli"))
+        self.assertEqual(app["name"], "@rpcvitals/cli")
+        self.assertNotIn("downloadUrl", app)
+        faq = next(n for n in graph if n["@type"] == "FAQPage")
+        question = next(q for q in faq["mainEntity"] if "reproduce or challenge a result" in q["name"])
+        answer = question["acceptedAnswer"]["text"]
+        visible = re.search(rf'<summary>{re.escape(question["name"])}</summary><p>(.*?)</p>', out, re.S)
+        self.assertIsNotNone(visible)
+        self.assertEqual(html.unescape(visible.group(1)), answer)
+        for cmd in ("top", "compare alpha-nodes bravo-rpc", "verify alpha-nodes"):
+            self.assertIn(f"npx -y -p github:rpcvitals/rpcvitals rpcvitals {cmd}", answer)
+
+    def test_github_cli_examples_across_seo_pages(self) -> None:
+        prefix = "npx -y -p github:rpcvitals/rpcvitals rpcvitals "
+        self.lb["multichain_matrix"] = {"eth": {"Alpha Nodes": 12}}
+        pages = {
+            "home": (rh.render_index_html(self.lb), ["top"]),
+            "methodology": (rh.render_methodology_html(self.lb), [
+                "top --limit 10", "compare alpha-nodes bravo-rpc", "workloads --chain eth",
+                "verify alpha-nodes", "evidence --limit 10"]),
+            "workloads": (rh.render_real_workload_html(self.lb), ["workloads --chain eth"]),
+            "provider": (rh.render_provider_html(self.lb, self.lb["providers"][1]), ["verify bravo-rpc", "top --limit 10"]),
+            "chain": (rh.render_chain_html(self.lb, "eth"), ["workloads --chain eth"]),
+        }
+        for name, (page, commands) in pages.items():
+            with self.subTest(page=name):
+                self.assertIsNone(re.search(r"\bnpx\b", page.replace(prefix, "")))
+                for cmd in commands:
+                    self.assertIn(prefix + cmd, page)
+
+    def test_cli_examples_only_target_published_data(self) -> None:
+        prefix = "npx -y -p github:rpcvitals/rpcvitals rpcvitals "
+        excluded = {"provider": "Delta", "slug": "delta", "endpoint_kind": "keyed"}
+        self.lb["excluded_providers"] = [excluded]
+        page = rh.render_provider_html(self.lb, excluded)
+        self.assertIn(prefix + "pricing", page)
+        self.assertNotIn(prefix + "verify delta", page)
+        self.assertNotIn(prefix + "compare delta", page)
+        chain = rh.render_chain_html(self.lb, "eth")
+        self.assertIn(prefix + "workloads", chain)
+        self.assertNotIn(prefix + "workloads --chain", chain)
+
     def test_index_paid_tier_isolated(self) -> None:
         paid = build_lb()
         paid["tier"] = "paid"

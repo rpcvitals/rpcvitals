@@ -409,6 +409,121 @@ class TestWssNewHeadsClient(unittest.TestCase):
         self.assertEqual(client.heads, 0)
         self.assertEqual(client.disconnects, 0, "never-established sessions are errors, not disconnects")
 
+    def test_slow_handshake_stop_exits_promptly_without_thread_leak(self):
+        # Accept TCP connection and stall forever during HTTP/WS upgrade handshake.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        accepted = threading.Event()
+        release = threading.Event()
+
+        def _stall_server():
+            try:
+                conn, _ = listener.accept()
+                accepted.set()
+                release.wait(5.0)
+                conn.close()
+            except OSError:
+                pass
+            finally:
+                listener.close()
+
+        srv_thread = threading.Thread(target=_stall_server, daemon=True)
+        srv_thread.start()
+        try:
+            client = fe.WssNewHeadsClient(
+                "Slow", f"ws://127.0.0.1:{port}/", lambda *_a: None,
+                timeout=10.0, max_backoff=1.0, reconnect_backoff_secs=FAST_BACKOFF,
+            )
+            client.start()
+            self.assertTrue(accepted.wait(3.0), "client never connected to slow handshake server")
+            t0 = time.monotonic()
+            client.stop()
+            client.join(timeout=1.5)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(client.is_alive(), "slow-handshake client must exit promptly on stop()")
+            self.assertLess(elapsed, 1.5)
+        finally:
+            release.set()
+            srv_thread.join(timeout=2.0)
+
+    def test_read_loop_rejects_oversized_buffer_fail_closed(self):
+        class _FakeSock:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+
+            def recv(self, _n):
+                return self._chunks.pop(0) if self._chunks else b""
+
+        client = fe.WssNewHeadsClient("W", self.url, lambda *_a: None, timeout=1.0)
+        # An incomplete WS frame header claiming 16 MiB payload plus chunks pushing buffer over WS_MAX_BUF_BYTES.
+        orig_cap = fe.WS_MAX_BUF_BYTES
+        try:
+            fe.WS_MAX_BUF_BYTES = 1024
+            # Unmasked server frame header: FIN=1, TEXT, 16-bit len=2048 -> decode_ws_frame returns None (needs more)
+            hdr = bytes([0x81, 126]) + struct.pack("!H", 2048)
+            fake = _FakeSock([hdr + b"a" * 600, b"b" * 600])
+            with self.assertRaises(fe.WsProtocolError) as ctx:
+                client._read_loop(fake, bytearray())
+            self.assertEqual(str(ctx.exception), "ws_buffer_too_large")
+        finally:
+            fe.WS_MAX_BUF_BYTES = orig_cap
+
+    def test_zombie_worker_cap_blocks_unbounded_spawning(self):
+        blocker = threading.Event()
+        fake_zombies = [threading.Thread(target=blocker.wait, args=(5.0,), daemon=True) for _ in range(fe.MAX_ZOMBIE_WORKERS)]
+        for t in fake_zombies:
+            t.start()
+        try:
+            with fe._ZOMBIE_WORKERS_LOCK:
+                fe._ZOMBIE_WORKERS.extend(fake_zombies)
+            out = fe.run_async_freshness_race(
+                [], duration_secs=0.05, interval_secs=0.02, mode="ws",
+                ws_providers=[("W", self.url)], request_timeout=0.5,
+            )
+            stats = out["provider_stats"]["W"]
+            self.assertEqual(stats["ws_connects"], 0)
+            self.assertIn("ws_zombie_worker_limit", stats["error_kinds"])
+        finally:
+            blocker.set()
+            for t in fake_zombies:
+                t.join(timeout=2.0)
+            fe._prune_zombie_workers()
+
+    def test_zombie_worker_cap_enforced_per_worker_in_batch(self):
+        blocker = threading.Event()
+        fake_zombies = [
+            threading.Thread(target=blocker.wait, args=(5.0,), daemon=True)
+            for _ in range(fe.MAX_ZOMBIE_WORKERS - 1)
+        ]
+        for t in fake_zombies:
+            t.start()
+        try:
+            with fe._ZOMBIE_WORKERS_LOCK:
+                fe._ZOMBIE_WORKERS.extend(fake_zombies)
+            batch = [(f"W{i}", self.url) for i in range(5)]
+            out = fe.run_async_freshness_race(
+                [], duration_secs=0.05, interval_secs=0.02, mode="ws",
+                ws_providers=batch, request_timeout=0.5,
+            )
+            limited = [
+                name for name, _ in batch
+                if "ws_zombie_worker_limit" in out["provider_stats"][name]["error_kinds"]
+            ]
+            allowed = [
+                name for name, _ in batch
+                if "ws_zombie_worker_limit" not in out["provider_stats"][name]["error_kinds"]
+            ]
+            self.assertEqual(len(allowed), 1, f"expected at most 1 allowed worker, got {allowed}")
+            self.assertEqual(len(limited), 4, f"expected 4 rate-limited workers, got {limited}")
+            self.assertLessEqual(fe._prune_zombie_workers(), fe.MAX_ZOMBIE_WORKERS)
+        finally:
+            blocker.set()
+            for t in fake_zombies:
+                t.join(timeout=2.0)
+            fe._prune_zombie_workers()
+
 
 class TestScoring(unittest.TestCase):
     FULL = {

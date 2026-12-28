@@ -71,8 +71,8 @@ MACHINE_ENDPOINTS: list[tuple[str, str]] = [
     ("/.well-known/agent.json", "A2A Agent Card declaring read-only Web3 RPC benchmark & pricing skills"),
     ("/openapi.json", "OpenAPI 3.1.0 specification covering all read-only JSON/Markdown/NDJSON endpoints"),
     ("/llms-full.txt", "Full benchmark & pricing digest in plain Markdown (HTML routes also support Accept: text/markdown)"),
-    ("/status/", "Third-party multi-cloud probe fleet status (cloud, region, ASN, heartbeat, NTP drift)"),
-    ("/methodology/", "Open scoring formulas, 8-hub multi-cloud probe spec, neutrality rules (NR-01..NR-08) and reproduction"),
+    ("/status/", "Third-party cloud probe fleet status (cloud, region, ASN, heartbeat, NTP drift)"),
+    ("/methodology/", "Open scoring formulas, 8-hub third-party cloud probe spec, neutrality rules (NR-01..NR-08) and reproduction"),
     ("/real-workload/", "Deep Archive verification, eth_getLogs 1M-block backfill estimates and multi-chain coverage track"),
     ("/pricing/", "Pricing panorama: effective USD per 1M requests and estimated monthly bills per workload scenario"),
     ("/providers/", "Configured provider index; one page per provider at /providers/{slug}/"),
@@ -82,7 +82,7 @@ MACHINE_ENDPOINTS: list[tuple[str, str]] = [
     ("/sitemap.xml", "Canonical directory-route page list (every URL is materialized)")]
 PAID_ENDPOINTS = [("/paid/compare/{a}-vs-{b}/", "Paid-tier comparison pages (listed only once a real Paid snapshot ships)")]
 
-DISCLOSURE = ("Independent third-party multi-cloud vantage points; zero provider-colocated probes; strict Paid vs Public tier "
+DISCLOSURE = ("Independent third-party multi-region cloud vantage points; zero provider-colocated probes; strict Paid vs Public tier "
               "isolation (never cross-tier ranked); real JSON-RPC POST with result/error semantic validation; every provider "
               "is ranked under identical, published rules.")
 
@@ -303,7 +303,7 @@ def _snapshot_md(lb: dict[str, Any]) -> list[str]:
     s, n = snapshot_meta(lb), len(hubs_of(lb))
     lines = [f"> collection_mode=`{_md(s['collection_mode'])}` · observed_at=`{_md(s['observed_at'])}` · "
              f"measurement_window=`{_md(fmt_window(s['measurement_window']))}` · online_probes={s['online_probes']}/{n}", ""]
-    preview = [f"> **Single-vantage baseline preview — not live {n}-city multi-cloud measurement.**", ""]
+    preview = [f"> **Single-vantage baseline preview — not live {n}-city multi-region cloud measurement.**", ""]
     return lines + (preview if is_baseline_preview(lb) else [])
 
 
@@ -390,7 +390,7 @@ def render_llms_txt(lb: dict[str, Any], pages: list[str] | None = None, paid: bo
     ranked = [r for r in rows if not provider_meta(lb, r)["provisional"]]
     top3 = ", ".join(f"#{r.get('rank')} {r.get('provider')} (6-dim {fmt(provider_score(r))}, "
                      f"avg {fmt(r.get('global_hub_avg_ms'), 'ms')})" for r in ranked[:3]) or "-"
-    mode = snap["collection_mode"] + (f" (single-vantage baseline preview, not live {len(hubs)}-city multi-cloud)"
+    mode = snap["collection_mode"] + (f" (single-vantage baseline preview, not live {len(hubs)}-city multi-region cloud)"
                                       if is_baseline_preview(lb) else "")
     lines = [
         f"# {site['brand_name']}", "",
@@ -404,7 +404,7 @@ def render_llms_txt(lb: dict[str, Any], pages: list[str] | None = None, paid: bo
         f"- collection_mode: `{mode}`; online probes {snap['online_probes']}/{len(hubs)}",
         f"- observed_at: `{snap['observed_at']}`; measurement_window: `{fmt_window(snap['measurement_window'])}`",
         f"- Current Top 3 (6-Dim Composite, ranked rows only): {top3}",
-        f"- Probe Regions (Third-Party Multi-Cloud, {len(hubs)} hubs): {', '.join(hubs)}",
+        f"- Probe Regions (Third-Party Multi-Region Cloud, {len(hubs)} hubs): {', '.join(hubs)}",
         f"- Scoring: {', '.join(f'{label} {w}%' for _, label, w in tier_dimensions(lb))}; rows below "
         f"{int(scoring.MIN_RANK_COVERAGE * 100)}% coverage are provisional (unranked)",
         "- Content Negotiation: send `Accept: text/markdown` (or `?format=md`) on `/`, `/pricing/`, `/real-workload/`, `/benchmarks/{slug}/`, or `/compare/{a}-vs-{b}/` for direct GFM Markdown.",

@@ -486,10 +486,7 @@ class TestRpcKeepAlive(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
 
     def tearDown(self) -> None:
-        with daemon._HTTP_POOL_LOCK:
-            idle = daemon._HTTP_POOL.pop(("http", "127.0.0.1", self.server.server_address[1]), [])
-        for conn in idle:
-            conn.close()
+        daemon.http_pool.close_all()
         self.server.shutdown()
         self.server.server_close()
 
@@ -505,6 +502,44 @@ class TestRpcKeepAlive(unittest.TestCase):
         self.assertEqual(daemon._rpc_post(self.url + "limited", "eth_blockNumber", [])[:3], (False, None, "http_429"))
         self.assertEqual(daemon._rpc_post("http://paid.invalid/x", "eth_blockNumber", [])[2],
                          "plaintext_endpoint_forbidden")
+
+    def test_streaming_64k_rejects_oversized_response_and_drops_socket(self) -> None:
+        orig_limit = daemon.MAX_RPC_RESP_BYTES
+        try:
+            # Server returns a body > 128 KiB (> two 64 KiB chunks) while cap is 96 KiB.
+            daemon.MAX_RPC_RESP_BYTES = 96 * 1024
+            big_body = b'{"jsonrpc":"2.0","id":1,"result":"0x' + (b"a" * (140 * 1024)) + b'"}'
+
+            class _BigHandler(http.server.BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+                def log_message(self, *_a):
+                    return
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(big_body)))
+                    self.end_headers()
+                    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                        self.wfile.write(big_body)
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BigHandler)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                url = f"http://127.0.0.1:{srv.server_address[1]}/"
+                daemon.http_pool.close_all()
+                ok, res, err, _rtt = daemon._rpc_post(url, "eth_getLogs", [])
+                self.assertFalse(ok)
+                self.assertIsNone(res)
+                self.assertEqual(err, "response_too_large")
+                self.assertEqual(daemon.http_pool.get_default_pool().idle_count(), 0)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                t.join(timeout=2.0)
+        finally:
+            daemon.MAX_RPC_RESP_BYTES = orig_limit
 
 
 class TestDaemonConcurrency(unittest.TestCase):
@@ -535,6 +570,23 @@ class TestDaemonConcurrency(unittest.TestCase):
         eth = [name for name, _url in daemon.lib.get_providers_for_chain(CFG, "eth", "public")]
         wl = [r["provider"] for r in recs if r["kind"] == "workload"]
         self.assertEqual(wl, [p for p in eth for _ in range(2)])
+
+    def test_disk_critical_fails_closed_without_ok(self) -> None:
+        import argparse, shutil
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "ingest").mkdir()
+            ns = argparse.Namespace(
+                db=str(root / "rv.sqlite3"), ingest_dir=str(root / "ingest"),
+                config=str(REPO_ROOT / "config" / "providers.example.json"), out_dir=str(root / "out"),
+                window_hours=24.0, build_out=None, env="rpcvitals-prod",
+                retention_days=30, warn_pct=80.0, stop_pct=95.0, stale_secs=300.0,
+            )
+            full_disk = lambda _p: shutil._ntuple_diskusage(10**10, int(9.6 * 10**9), int(0.4 * 10**9))
+            res = agg.run(ns, now=self_ts(), disk_usage_fn=full_disk)
+            self.assertFalse(res["ok"])
+            self.assertEqual(res["ingest"], {"skipped": "disk_critical"})
+            self.assertIn("ingest_skipped:disk_critical", res.get("errors") or [])
 
 
 def self_ts() -> float:

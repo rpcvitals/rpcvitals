@@ -99,6 +99,31 @@ class OgPngTests(unittest.TestCase):
             self.assertIn(ch, og_png.FONT)
             self.assertEqual(len(og_png.FONT[ch]), 7)
 
+    def test_unranked_provider_never_fabricates_rank_number(self) -> None:
+        texts: list[str] = []
+        orig_text = og_png.Canvas.text
+
+        def spy_text(self_cv, x, y, text, scale, color, align="left"):
+            texts.append(text)
+            return orig_text(self_cv, x, y, text, scale, color, align)
+
+        lb = {
+            "snapshot_timestamp_utc": "2026-12-27T22:40:59Z",
+            "providers": [
+                {"provider": "Alpha", "rank": 1, "overall_score": 77.7, "global_hub_p50_ms": 84.3},
+                {"provider": "ProvisionalRPC", "rank": None, "overall_score": 53.6, "global_hub_p50_ms": 65.3},
+            ],
+        }
+        og_png.Canvas.text = spy_text  # type: ignore[method-assign]
+        try:
+            data = og_png.render_home_og_png(SITE, lb)
+        finally:
+            og_png.Canvas.text = orig_text  # type: ignore[method-assign]
+        self.assertValidPng(data)
+        self.assertIn("#1", texts)
+        self.assertIn("Prov.", texts)
+        self.assertNotIn("#2", texts)
+
 
 if __name__ == "__main__":
     unittest.main()

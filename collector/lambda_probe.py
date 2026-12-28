@@ -132,6 +132,6 @@ def handler(event: dict[str, Any], _context: Any = None, *,
         ctx, ["public"], 0, workload_every,
         samples=samples, freshness_secs=freshness, all_chains=all_chains,
         bench_fn=bench_fn or _stdlib_bench, race_fn=race_fn, rpc_fn=rpc_fn,
-        ntp_fn=lambda: 0.0,
+        ntp_fn=lambda: None,
     )
     return _response(200, {"ok": True, "region_id": region_id, "count": len(records), "records": records})

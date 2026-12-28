@@ -83,7 +83,7 @@ def workloads_doc(lb: dict[str, Any]) -> dict[str, Any]:
             "deep_archive": "Historical eth_getBalance / eth_call at fixed depths; success requires a JSON-RPC result.",
             "get_logs": "Largest accepted eth_getLogs block span; 1M-block backfill time and bill extrapolated from it.",
             "pricing": "Estimates from the PR-correctable pricing_catalog in config/workloads.json; null means unknown.",
-        }, "disclosure": ai.DISCLOSURE}
+        }, "disclosure": ai.DISCLOSURE, "stewardship_disclosure": ai.site_config(lb).get("stewardship_disclosure")}
 
 
 def probes_doc(lb: dict[str, Any]) -> dict[str, Any]:
@@ -91,7 +91,8 @@ def probes_doc(lb: dict[str, Any]) -> dict[str, Any]:
     healthy = sum(1 for p in probes if str(p.get("status") or "").lower() in {"healthy", "ok", "up", "online"})
     return {"schema_version": 1, "kind": "probes", "snapshot_timestamp_utc": lb.get("snapshot_timestamp_utc"),
             "generated_at_utc": lb.get("generated_at_utc"), "hubs": ai.hubs_of(lb), "probes": probes, "healthy": healthy,
-            "probe_policy": (lb.get("methodology") or {}).get("probe_policy"), "disclosure": ai.DISCLOSURE}
+            "probe_policy": (lb.get("methodology") or {}).get("probe_policy"), "disclosure": ai.DISCLOSURE,
+            "stewardship_disclosure": ai.site_config(lb).get("stewardship_disclosure")}
 
 
 def sanitize_evidence_line(raw: str, tier: str, excluded: set[str]) -> dict[str, Any] | None:
@@ -270,7 +271,7 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
     if og_png is not None:
         cfg = ai.site_config(lb)
         _write(root / "og" / "home.png", og_png.render_home_og_png(cfg, lb))
-        _write(root / "og" / "status.png", og_png.render_generic_og_png(cfg, "Multi-Cloud Probe Fleet", "8 third-party cloud hubs, ASN & NTP drift", ["8 Hubs", "Multi-Cloud", "Open Telemetry"]))
+        _write(root / "og" / "status.png", og_png.render_generic_og_png(cfg, "Third-Party Cloud Probe Fleet", "8 third-party cloud hubs, ASN & NTP drift", ["8 Hubs", "Multi-Region", "Open Telemetry"]))
         _write(root / "og" / "methodology.png", og_png.render_generic_og_png(cfg, "Benchmark Methodology", "6-dim scoring weights, NR-01..08 neutrality & verify", ["6-Dim Score", "Open Source", "NR-01..08"]))
         _write(root / "og" / "real-workload.png", og_png.render_generic_og_png(cfg, "Real-Workload Track", "Deep Archive, eth_getLogs 1M backfill & multi-chain", ["Deep Archive", "eth_getLogs", "Multi-Chain"]))
         _write(root / "og" / "providers.png", og_png.render_generic_og_png(cfg, "Web3 RPC Providers", f"{len(provs)} benchmarked endpoints under identical probes", ["Neutral", "Reproducible"]))
@@ -307,7 +308,7 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
             "probes.json": probes_doc(lb), "evidence/latest.jsonl": "".join(
                 json.dumps(ln, ensure_ascii=False, sort_keys=True) + "\n" for ln in evidence_lines(lb, evidence))}
     if pricing_doc is not None:
-        docs["pricing.json"] = pricing_doc
+        docs["pricing.json"] = {**pricing_doc, "stewardship_disclosure": scfg.get("stewardship_disclosure")}
         if pricing_md:
             docs["pricing.md"] = pricing_md
     if citable_doc is not None:

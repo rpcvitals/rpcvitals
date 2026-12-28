@@ -235,10 +235,10 @@ def _rank_rows(cv: Canvas, rows: list[dict[str, Any]], y0: int, row_h: int) -> N
         cv.panel(PAD, y, W - 2 * PAD, row_h - 10, 10)
         mid = y + (row_h - 10) // 2
         rank = _num(r.get("rank"))
-        rank_txt = f"#{int(rank)}" if rank is not None else ("-" if score is None else f"#{i + 1}")
-        cv.text(PAD + 22, mid - 10, rank_txt, 3, SECONDARY if i == 0 and rank_txt != "-" else MUTED)
+        rank_txt = f"#{int(rank)}" if rank is not None else ("Prov." if score is not None else "-")
+        cv.text(PAD + 22, mid - 10, rank_txt, 3, SECONDARY if rank == 1 else MUTED)
         cv.text(PAD + 110, mid - 10, _clean(_name(r, "Unnamed provider"), 22), 3, TEXT)
-        cv.bar(520, mid - 8, 300, 16, None if score is None else score / 100.0, SECONDARY if i == 0 else PRIMARY)
+        cv.bar(520, mid - 8, 300, 16, None if score is None else score / 100.0, SECONDARY if rank == 1 else PRIMARY)
         cv.text(924, mid - 10, _f1(score), 3, TEXT, "right")
         cv.text(W - PAD - 22, mid - 7, f"P50 {_f1(_p50(r))} ms", 2, MUTED, "right")
 
