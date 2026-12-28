@@ -262,11 +262,14 @@ def ingest_record(conn: sqlite3.Connection, record: Any, *, now: float | None = 
         )
     elif kind == "freshness":
         deltas, block = rec.get("deltas_ms"), _i(rec.get("block"))
-        if not isinstance(deltas, dict) or block is None:
+        if not isinstance(deltas, dict) or block is None or not deltas:
+            return "skipped:invalid_freshness"
+        cleaned = _clean_deltas(deltas)
+        if not cleaned or any(v is None or v < 0 for v in cleaned.values()):
             return "skipped:invalid_freshness"
         params = common + (
             _s(rec.get("continent")), tier, chain, block, _s(rec.get("leader")), _i(rec.get("slot_timestamp")),
-            json.dumps(_clean_deltas(deltas), sort_keys=True, allow_nan=False), raw,
+            json.dumps(cleaned, sort_keys=True, allow_nan=False), raw,
         )
     elif kind == "workload":
         provider, workload = _s(rec.get("provider")), _s(rec.get("workload"))

@@ -547,12 +547,13 @@ def consensus_baseline(baseline: dict[str, int], delta: int = OUTLIER_BLOCK_DELT
     """``(init_max_block, median_block, outlier_providers)`` from each provider's first-round head.
 
     The median (``median_low``: always a real observation) is the majority anchor; providers further than
-    ``delta`` blocks from it are outliers and excluded, the baseline is the highest remaining head."""
+    ``delta`` blocks from it are outliers and excluded. Returning ``median`` prevents a single slightly
+    ahead provider from raising the starting line and filtering out normal providers' blocks."""
     if not baseline:
         return 0, None, set()
     median = statistics.median_low(baseline.values())
     outliers = {n for n, blk in baseline.items() if abs(blk - median) > delta}
-    return max(blk for n, blk in baseline.items() if n not in outliers), median, outliers
+    return median, median, outliers
 
 
 def _provider_stats(st: dict[str, Any], ws: WssNewHeadsClient | None, t0_wall: float) -> dict[str, Any]:

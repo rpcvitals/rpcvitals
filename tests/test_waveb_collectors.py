@@ -179,6 +179,8 @@ class TestFreshnessMonotonicAndOutliers(unittest.TestCase):
     def test_consensus_baseline_isolates_absurd_head(self) -> None:
         init, median, outliers = fe.consensus_baseline({"A": 20_000_000, "B": 20_000_001, "C": 10**12})
         self.assertEqual((init, median, outliers), (20_000_001, 20_000_001, {"C"}))
+        # Single slightly ahead provider (205 vs three at 200) must not raise baseline to 205.
+        self.assertEqual(fe.consensus_baseline({"A": 200, "B": 200, "C": 200, "D": 205}), (200, 200, set()))
         self.assertEqual(fe.consensus_baseline({}), (0, None, set()))
         self.assertEqual(fe.consensus_baseline({"A": 100})[0], 100)
 

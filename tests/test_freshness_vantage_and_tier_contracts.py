@@ -169,7 +169,7 @@ class TestIssue22Fixes(unittest.TestCase):
                 span = int(f["toBlock"], 16) - int(f["fromBlock"], 16) + 1
                 if span > 100:
                     return False, None, "range_too_large", 20.0
-                return True, [], None, 50.0
+                return True, [{}] * ctx.getlogs_expected_counts.get(span, 0), None, 50.0
             return True, ctx.archive_probe["expected"], None, 40.0
 
         recs = daemon.probe_workload(ctx, "public", [("Alpha", "https://alpha.example.com")], 1700000000.0, fake_rpc)

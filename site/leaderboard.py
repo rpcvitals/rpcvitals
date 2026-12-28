@@ -304,14 +304,19 @@ def normalize_probes_status(doc: dict[str, Any], cfg: dict[str, Any]) -> list[di
     return out
 
 
-def normalize_reliability(doc: dict[str, Any]) -> dict[str, dict[str, float | None]]:
-    out = {}
+def normalize_reliability(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
     for name, r in (doc.get("reliability_24h") or {}).items():
         r = r or {}
         sr, uptime = _num(r.get("success_rate")), _num(r.get("uptime_pct"))
+        raw_rp95 = r.get("region_p95_ms")
+        rp95 = ({str(k): float(v) for k, v in raw_rp95.items() if _num(v) is not None}
+                if isinstance(raw_rp95, dict) else {})
         out[str(name)] = {
             "uptime_pct": uptime if uptime is not None else (_r(sr * 100.0, 4) if sr is not None else None),
             "error_rate": _num(r.get("error_rate")), "jitter_ratio": _num(r.get("jitter_ratio", r.get("jitter_p99_p50"))),
+            "p95_ms": _num(r.get("p95_ms")), "p99_ms": _num(r.get("p99_ms")),
+            "tail_source": r.get("tail_source"), "region_p95_ms": rp95,
             "ws_disconnects_per_hour": _num(r.get("ws_disconnects_per_hour")), "samples": r.get("samples")}
     return out
 
@@ -324,18 +329,28 @@ def _p95(vals: list[float]) -> float:
 def _race_deltas(doc: dict[str, Any]) -> dict[str, list[float]]:
     out: dict[str, list[float]] = {}
     for s in (doc.get("freshness_race_eu") or {}).get("eth_mainnet_samples") or []:
-        for prov, d in ((k, v) for k, v in (s.get("deltas_ms") or {}).items() if _num(v) is not None):
-            out.setdefault(str(prov), []).append(float(d))
+        valid = [(str(k), float(v)) for k, v in (s.get("deltas_ms") or {}).items()
+                 if _num(v) is not None and float(v) >= 0.0]
+        if len(valid) < 2:
+            continue  # single-provider block cannot award a relative freshness win
+        for prov, d in valid:
+            out.setdefault(prov, []).append(d)
     return out
 
 
-def _method_stats(post_all: dict[str, Any], prov: str) -> tuple[dict[str, float], float | None]:
+def _method_stats(post_all: dict[str, Any], prov: str,
+                  method_rel: dict[str, Any] | None = None) -> tuple[dict[str, float], dict[str, float] | float | None]:
     by_method = {k: float(v) for k, v in ((post_all.get("eu_vantage") or {}).get(prov) or {}).items() if _num(v) is not None}
     if not by_method:
         for vantage in post_all.values():
             by_method = {k: float(v) for k, v in ((vantage or {}).get(prov) or {}).items() if _num(v) is not None}
             if by_method:
                 break
+    explicit = (method_rel or {}).get(prov) if isinstance(method_rel, dict) else None
+    if isinstance(explicit, dict) and explicit:
+        rates = {str(m): float(v) for m, v in explicit.items() if _num(v) is not None}
+        if rates:
+            return by_method, rates
     cells = [v for vantage in post_all.values() for v in ((vantage or {}).get(prov) or {}).values()]
     rate = sum(1 for v in cells if _num(v) is not None) / len(cells) if cells else None
     return by_method, rate
@@ -360,14 +375,17 @@ def _drop_race(race: dict[str, Any], names: set[str]) -> dict[str, Any]:
     samples = []
     for s in race.get("eth_mainnet_samples") or []:
         deltas = _drop(s.get("deltas_ms") or {}, names)
-        nums = [(k, float(v)) for k, v in deltas.items() if _num(v) is not None]
-        if nums:
+        nums = [(k, float(v)) for k, v in deltas.items() if _num(v) is not None and float(v) >= 0.0]
+        if len(nums) >= 2:
             floor = min(v for _, v in nums)
-            norm = {k: (round(float(v) - floor, 1) if _num(v) is not None else v) for k, v in deltas.items()}
+            norm = {k: round(v - floor, 1) for k, v in nums}
             leader: str | None = min(nums, key=lambda kv: (kv[1], kv[0]))[0]
+            samples.append(dict(s, deltas_ms=norm, leader=leader))
+        elif len(nums) == 1:
+            norm = {k: round(v, 1) for k, v in nums}
+            samples.append(dict(s, deltas_ms=norm, leader=None, single_provider=True))
         else:
-            norm, leader = deltas, None
-        samples.append(dict(s, deltas_ms=norm, leader=leader))
+            samples.append(dict(s, deltas_ms={}, leader=None))
     return dict(race, eth_mainnet_samples=samples) if race else {}
 
 
@@ -431,6 +449,10 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
                   and str(p["name"]) not in names]
 
     pricing_by_name, pricing_doc = _pricing_lookup(cfg, workloads)
+    method_rel_all = _drop(doc.get("method_reliability"), ex) if isinstance(doc.get("method_reliability"), dict) else {}
+    fresh_regions = [str(s.get("region_id")) for s in (race_doc.get("eth_mainnet_samples") or []) if s.get("region_id")]
+    primary_fresh_region = max(set(fresh_regions), key=fresh_regions.count) if fresh_regions else None
+    is_agg = doc.get("kind") == "aggregate_snapshot"
     base_rows: list[dict[str, Any]] = []
     for name in names:
         hubs_ms = {c: (hub_matrix.get(c) or {}).get(name) for c in hub_order}
@@ -440,7 +462,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         rel = reliability.get(name) or {}
         gl = (rw.get("get_logs") or {}).get(name) or {}
         cov = (rw.get("chain_coverage") or {}).get(name)
-        method_p50, method_rate = _method_stats(post_all, name)
+        method_p50, method_rate = _method_stats(post_all, name, method_rel_all)
         url = verify_urls.get(name, "")
         cmd = verify_curl(url)
         pe = pricing_by_name.get(name) or {}
@@ -452,15 +474,19 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         raw_cu = prices.get(name) if has_paid else None
         score_mix = eff_mix if (has_paid and ver) else None
         score_cu = raw_cu if (score_mix is None and has_paid and (ver or not pe)) else None
-        score_bf = gl.get("backfill_1m_usd")
-        if score_bf is None and has_paid and ver and gl_1m is not None:
-            score_bf = gl_1m
+        score_bf = gl.get("backfill_1m_usd")  # strictly $/1M blocks; never substitute $/1M calls
+        req_p95 = _num(rel.get("p95_ms"))
+        scoring_p95 = req_p95 if req_p95 is not None else (lat_miss if is_agg else (_p95(vals) if vals else lat_miss))
+        same_reg_p95 = ((rel.get("region_p95_ms") or {}).get(primary_fresh_region)
+                        if primary_fresh_region else None)
         base_rows.append({
             "provider": name, "tier": tier, "slug": slugs.get(name) or render_ai.slugify_provider(name),
             "docs_url": docs.get(name), "pricing_url": pricing_urls.get(name),
             "endpoint_kind": "product" if public else None,  # demo / none never reach this list on the Public tier
             "measurement_status": "measured" if vals else ("all_probes_failed" if probed else "not_measured"),
-            **_hub_stats(vals), "eu_post_blocknum_ms": (post_eu.get(name) or {}).get("eth_blockNumber"),
+            **_hub_stats(vals), "cross_hub_p50_p95_ms": _r(_p95(vals)) if vals else None,
+            "request_p95_ms": _r(req_p95),
+            "eu_post_blocknum_ms": (post_eu.get(name) or {}).get("eth_blockNumber"),
             "apac_post_blocknum_ms": (post_ap.get(name) or {}).get("eth_blockNumber"),
             "apac_post_balance_ms": (post_ap.get(name) or {}).get("eth_getBalance"),
             "reliability_pct": rel.get("uptime_pct"), "cost_usd_per_1m_cu": raw_cu,
@@ -471,7 +497,8 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
             **prov, "sample_n": len(vals), "reliability_samples": rel.get("samples"),
             "_metrics": {
                 "provider": name, "latency_p50_ms": float(statistics.median(vals)) if vals else lat_miss,
-                "latency_p95_ms": _p95(vals) if vals else lat_miss,
+                "latency_p95_ms": scoring_p95,
+                "freshness_rpc_p95_ms": same_reg_p95,
                 "freshness_deltas_ms": race.get(name) or None, "method_p50_ms": method_p50 or None,
                 "method_success_rate": method_rate, "uptime_pct": rel.get("uptime_pct"),
                 "error_rate": rel.get("error_rate"), "jitter_ratio": rel.get("jitter_ratio"),

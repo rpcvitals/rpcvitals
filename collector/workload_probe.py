@@ -317,6 +317,19 @@ def estimate_backfill_cost(
     return round(total_cu, 1), round(total_cu * float(usd_per_1m) / 1_000_000.0, 6)
 
 
+def validate_getlogs_result(
+    result: Any,
+    span: int,
+    expected_counts: dict[int, int] | None = None,
+) -> tuple[bool, str | None]:
+    """Validate an ``eth_getLogs`` JSON-RPC result: must be a list and match expected log count when configured."""
+    if not isinstance(result, list):
+        return False, "non_list_result"
+    if expected_counts and span in expected_counts and len(result) != expected_counts[span]:
+        return False, "result_mismatch"
+    return True, None
+
+
 def probe_getlogs_span(
     url: str,
     logs_spec: dict[str, Any],
@@ -366,14 +379,16 @@ def probe_getlogs_span(
     def _rung(span: int) -> str:
         """Probe one rung, record its detail; return ``ok`` or the failure reason."""
         resp = _query(span, end_block)
-        if resp["ok"] and isinstance(resp["result"], list):
-            count = len(resp["result"])
-            if span in expected_counts and count != expected_counts[span]:
-                tried[span] = {"span": span, "ok": False, "reason": "result_mismatch", "log_count": count,
+        if resp["ok"]:
+            valid, bad_reason = validate_getlogs_result(resp["result"], span, expected_counts)
+            if valid:
+                count = len(resp["result"])
+                tried[span] = {"span": span, "ok": True, "log_count": count, "latency_ms": resp["latency_ms"]}
+                return "ok"
+            if bad_reason == "result_mismatch":
+                tried[span] = {"span": span, "ok": False, "reason": "result_mismatch", "log_count": len(resp["result"]),
                                "expected_log_count": expected_counts[span], "latency_ms": resp["latency_ms"]}
                 return "result_mismatch"
-            tried[span] = {"span": span, "ok": True, "log_count": count, "latency_ms": resp["latency_ms"]}
-            return "ok"
         reason = classify_getlogs_error(resp) if not resp["ok"] else "non_list_result"
         tried[span] = {
             "span": span, "ok": False, "reason": reason, "error": resp["error"],

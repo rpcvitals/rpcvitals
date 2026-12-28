@@ -53,11 +53,12 @@ def _cite_block(cfg: dict[str, Any], title: str, benchmark_url: str, as_of: str)
 
 def _stat_record(cfg: dict[str, Any], *, slug: str, category: str, title: str, headline: str,
                  quote: str, value: dict[str, Any], sample_n: int, evidence_scope: str,
-                 as_of: str, benchmark_path: str) -> dict[str, Any]:
+                 as_of: str, benchmark_path: str, tier: str = "public", api_prefix: str = "/api") -> dict[str, Any]:
     origin = str(cfg["site_origin"]).rstrip("/")
     benchmark_url = f"{origin}{benchmark_path}"
     return {
         "schema_version": 1,
+        "tier": tier,
         "slug": slug,
         "category": category,
         "title": title,
@@ -68,7 +69,7 @@ def _stat_record(cfg: dict[str, Any], *, slug: str, category: str, title: str, h
         "evidence_scope": evidence_scope,
         "asOf": as_of,
         "benchmark_url": benchmark_url,
-        "api_url": f"{origin}/api/stat/{slug}.json",
+        "api_url": f"{origin}{api_prefix}/stat/{slug}.json",
         "cite": _cite_block(cfg, title, benchmark_url, as_of),
     }
 
@@ -114,6 +115,13 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
                          ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Return ``(citable_index_doc, {slug: stat_doc})`` for static materialization."""
     cfg = ai.site_config(lb)
+    paid = ai.is_paid(lb.get("tier"))
+    tier_key = "paid" if paid else "public"
+    tier_label = "Paid Production" if paid else "keyless Public"
+    tier_title = "Paid Production" if paid else "Keyless Public"
+    telemetry_scope = "paid_production_telemetry" if paid else "keyless_public_telemetry"
+    api_prefix = "/api/v1/paid" if paid else "/api"
+    lat_slug = "rpc-paid-latency-p50" if paid else "rpc-public-latency-p50"
     origin = str(cfg["site_origin"]).rstrip("/")
     as_of = str(lb.get("snapshot_timestamp_utc") or lb.get("generated_at_utc") or "unknown")
     pdoc = pricing_doc or lb.get("pricing_panorama") or {}
@@ -227,65 +235,68 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
                                   evidence_scope="verified_list_prices", as_of=as_of,
                                   benchmark_path="/benchmarks/rpc-cost/"))
 
-    # 5. Free Tier & Public-only coverage
-    p_rows = [r for r in (pdoc.get("providers") or []) if isinstance(r, dict)]
-    keyless_n = len(lb.get("providers") or [])
-    paid_free = [r for r in p_rows if r.get("has_paid_tier", True) and (ai.num(r.get("free_included_units")) or 0) > 0]
-    pub_only = [r for r in p_rows if not r.get("has_paid_tier", True)]
-    pf_pub_verb = "publishes" if len(paid_free) == 1 else "publish"
-    pf_list_verb = "lists" if len(paid_free) == 1 else "list"
-    pub_verb = "offers" if len(pub_only) == 1 else "offer"
-    headline = (f"{_plural(len(paid_free), 'commercial RPC provider')} {pf_pub_verb} a free tier alongside "
-                f"{_plural(len(pub_only), 'community public-only endpoint')} and "
-                f"{_plural(keyless_n, 'benchmarked keyless public endpoint')}.")
-    quote = (f"In the {as_of} {cfg['brand_name']} snapshot, {_plural(len(paid_free), 'commercial provider')} {pf_list_verb} "
-             f"explicit free allowances (with documented rate limits and getLogs caps), while "
-             f"{_plural(len(pub_only), 'community public-only provider')} {pub_verb} $0 access with no paid SLA. "
-             "Paid and keyless Public tiers are never cross-ranked.")
-    stats.append(_stat_record(
-        cfg, slug="rpc-free-tier-coverage", category="free-tier",
-        title="Web3 RPC Free-Tier Allowances & Keyless Public Coverage",
-        headline=headline, quote=quote,
-        value={"commercial_with_free_tier": len(paid_free), "public_only_providers": len(pub_only),
-               "benchmarked_keyless_providers": keyless_n, "total_catalog_providers": len(p_rows)},
-        sample_n=len(p_rows), evidence_scope="verified_list_prices", as_of=as_of,
-        benchmark_path="/benchmarks/rpc-free-tier/",
-    ))
+    # 5. Free Tier & Public-only coverage (Public tier catalog only; never emit under Paid telemetry)
+    if not paid:
+        p_rows = [r for r in (pdoc.get("providers") or []) if isinstance(r, dict)]
+        keyless_n = len(lb.get("providers") or [])
+        paid_free = [r for r in p_rows if r.get("has_paid_tier", True) and (ai.num(r.get("free_included_units")) or 0) > 0]
+        pub_only = [r for r in p_rows if not r.get("has_paid_tier", True)]
+        pf_pub_verb = "publishes" if len(paid_free) == 1 else "publish"
+        pf_list_verb = "lists" if len(paid_free) == 1 else "list"
+        pub_verb = "offers" if len(pub_only) == 1 else "offer"
+        headline = (f"{_plural(len(paid_free), 'commercial RPC provider')} {pf_pub_verb} a free tier alongside "
+                    f"{_plural(len(pub_only), 'community public-only endpoint')} and "
+                    f"{_plural(keyless_n, 'benchmarked keyless public endpoint')}.")
+        quote = (f"In the {as_of} {cfg['brand_name']} snapshot, {_plural(len(paid_free), 'commercial provider')} {pf_list_verb} "
+                 f"explicit free allowances (with documented rate limits and getLogs caps), while "
+                 f"{_plural(len(pub_only), 'community public-only provider')} {pub_verb} $0 access with no paid SLA. "
+                 "Paid and keyless Public tiers are never cross-ranked.")
+        stats.append(_stat_record(
+            cfg, slug="rpc-free-tier-coverage", category="free-tier",
+            title="Web3 RPC Free-Tier Allowances & Keyless Public Coverage",
+            headline=headline, quote=quote,
+            value={"commercial_with_free_tier": len(paid_free), "public_only_providers": len(pub_only),
+                   "benchmarked_keyless_providers": keyless_n, "total_catalog_providers": len(p_rows)},
+            sample_n=len(p_rows), evidence_scope="verified_list_prices", as_of=as_of,
+            benchmark_path="/benchmarks/rpc-free-tier/",
+        ))
 
-    # 6. Public latency P50 (honest hub scope disclosure)
+    # 6. Tier latency P50 (honest hub scope & strict tier disclosure)
     hub_scope, online_m, total_n, measured_hubs = _hub_scope_label(lb)
     lat_rows = sorted(
         ((ai.num(r.get("global_hub_p50_ms")), r) for r in (lb.get("providers") or [])
          if ai.num(r.get("global_hub_p50_ms")) is not None),
         key=lambda x: (x[0], str(x[1].get("provider") or "")),
     )
+    sep_note = "Keyless Public endpoints are benchmarked separately." if paid else "Paid SLA endpoints are benchmarked separately."
     if lat_rows:
         lo_v, lo_r = lat_rows[0]
         hi_v, hi_r = lat_rows[-1]
         if len(lat_rows) == 1:
-            headline = (f"Keyless Public Web3 RPC P50 latency is {ai.fmt(lo_v, ' ms')} ({lo_r['provider']}) "
+            headline = (f"{tier_title} Web3 RPC P50 latency is {ai.fmt(lo_v, ' ms')} ({lo_r['provider']}) "
                         f"across 1 measured provider ({hub_scope}).")
             quote = (f"Measured via real JSON-RPC POST with result/error validation on {as_of} from {hub_scope}, "
-                     f"keyless Public tier P50 latency is {ai.fmt(lo_v, ' ms')} on {lo_r['provider']} "
-                     "(1 measured provider). Paid SLA endpoints are benchmarked separately.")
+                     f"{tier_label} tier P50 latency is {ai.fmt(lo_v, ' ms')} on {lo_r['provider']} "
+                     f"(1 measured provider). {sep_note}")
         else:
-            headline = (f"Keyless Public Web3 RPC P50 latency spans {ai.fmt(lo_v, ' ms')} to {ai.fmt(hi_v, ' ms')} "
+            headline = (f"{tier_title} Web3 RPC P50 latency spans {ai.fmt(lo_v, ' ms')} to {ai.fmt(hi_v, ' ms')} "
                         f"across {_plural(len(lat_rows), 'measured provider')} ({hub_scope}).")
             quote = (f"Measured via real JSON-RPC POST with result/error validation on {as_of} from {hub_scope}, "
-                     f"keyless Public tier P50 latency ranges from {ai.fmt(lo_v, ' ms')} ({lo_r['provider']}) to "
-                     f"{ai.fmt(hi_v, ' ms')} ({hi_r['provider']}). Paid SLA endpoints are benchmarked separately.")
+                     f"{tier_label} tier P50 latency ranges from {ai.fmt(lo_v, ' ms')} ({lo_r['provider']}) to "
+                     f"{ai.fmt(hi_v, ' ms')} ({hi_r['provider']}). {sep_note}")
         val = {"min_p50_ms": lo_v, "min_provider": lo_r["provider"], "max_p50_ms": hi_v,
                "max_provider": hi_r["provider"], "online_hubs": online_m, "total_hubs": total_n,
                "measured_hubs": measured_hubs, "collection_mode": ai.collection_mode(lb)}
     else:
-        headline = f"No keyless Public latency samples are measured in this snapshot ({hub_scope})."
+        headline = f"No {tier_label} latency samples are measured in this snapshot ({hub_scope})."
         quote = headline
         val = {"min_p50_ms": None, "max_p50_ms": None, "online_hubs": online_m, "total_hubs": total_n}
-    stats.append(_stat_record(cfg, slug="rpc-public-latency-p50", category="latency",
-                              title="Keyless Public Web3 RPC Real POST P50 Latency",
+    stats.append(_stat_record(cfg, slug=lat_slug, category="latency",
+                              title=f"{tier_title} Web3 RPC Real POST P50 Latency",
                               headline=headline, quote=quote, value=val, sample_n=len(lat_rows),
-                              evidence_scope="keyless_public_telemetry", as_of=as_of,
-                              benchmark_path="/benchmarks/ws-head-freshness/"))
+                              evidence_scope=telemetry_scope, as_of=as_of,
+                              benchmark_path="/paid/" if paid else "/benchmarks/ws-head-freshness/",
+                              tier=tier_key, api_prefix=api_prefix))
 
     # 7. WS Head / Total Data Freshness
     vantage = ai.freshness_vantage_label(lb)
@@ -299,16 +310,16 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         hi_v, hi_r = fresh_rows[-1]
         if len(fresh_rows) == 1:
             headline = (f"Total Data Freshness (head lag + RPC P95) is {ai.fmt(lo_v, ' ms')} ({lo_r['provider']}) "
-                        f"across 1 keyless Public provider ({vantage}).")
+                        f"across 1 {tier_label} provider ({vantage}).")
             quote = (f"In the {as_of} snapshot observed from {vantage}, Total Data Freshness for the 1 measured "
-                     f"keyless Public provider ({lo_r['provider']}) is {ai.fmt(lo_v, ' ms')}. Total Data Freshness "
+                     f"{tier_label} provider ({lo_r['provider']}) is {ai.fmt(lo_v, ' ms')}. Total Data Freshness "
                      "penalizes stale cached heads that look artificially fast on raw ping alone.")
         else:
             headline = (f"Total Data Freshness (head lag + RPC P95) spans {ai.fmt(lo_v, ' ms')} to "
-                        f"{ai.fmt(hi_v, ' ms')} across {_plural(len(fresh_rows), 'keyless Public provider')} "
+                        f"{ai.fmt(hi_v, ' ms')} across {_plural(len(fresh_rows), f'{tier_label} provider')} "
                         f"({vantage}).")
             quote = (f"In the {as_of} snapshot observed from {vantage}, Total Data Freshness across "
-                     f"{_plural(len(fresh_rows), 'keyless Public provider')} ranges from {ai.fmt(lo_v, ' ms')} "
+                     f"{_plural(len(fresh_rows), f'{tier_label} provider')} ranges from {ai.fmt(lo_v, ' ms')} "
                      f"({lo_r['provider']}) to {ai.fmt(hi_v, ' ms')} ({hi_r['provider']}). Total Data Freshness "
                      "penalizes stale cached heads that look artificially fast on raw ping alone.")
         val = {"min_total_freshness_ms": lo_v, "min_provider": lo_r["provider"],
@@ -319,10 +330,11 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         quote = headline
         val = {"min_total_freshness_ms": None, "max_total_freshness_ms": None, "vantage": vantage}
     stats.append(_stat_record(cfg, slug="rpc-ws-head-freshness", category="freshness",
-                              title="Web3 RPC Head Freshness & Total Data Freshness",
+                              title=f"{tier_title} Web3 RPC Head Freshness & Total Data Freshness" if paid else "Web3 RPC Head Freshness & Total Data Freshness",
                               headline=headline, quote=quote, value=val, sample_n=len(fresh_rows),
-                              evidence_scope="keyless_public_telemetry", as_of=as_of,
-                              benchmark_path="/benchmarks/ws-head-freshness/"))
+                              evidence_scope=telemetry_scope, as_of=as_of,
+                              benchmark_path="/paid/" if paid else "/benchmarks/ws-head-freshness/",
+                              tier=tier_key, api_prefix=api_prefix))
 
     # 8. Real-Workload eth_getLogs max block span & 1M backfill lower bound
     span_rows = []
@@ -337,45 +349,50 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         hi_sp, hi_name, hi_w = span_rows[0]
         lo_sp, lo_name, _ = span_rows[-1]
         if len(span_rows) == 1:
-            headline = (f"Measured keyless Public eth_getLogs max block span is {ai.fmt(hi_sp)} blocks "
+            headline = (f"Measured {tier_label} eth_getLogs max block span is {ai.fmt(hi_sp)} blocks "
                         f"({hi_name}) across 1 measured provider.")
-            quote = (f"Under identical cross-checked eth_getLogs ladder probes ({as_of}), the 1 measured keyless "
-                     f"Public provider ({hi_name}) accepted up to {ai.fmt(hi_sp)} blocks per call (estimated "
+            quote = (f"Under identical cross-checked eth_getLogs ladder probes ({as_of}), the 1 measured {tier_label} "
+                     f"provider ({hi_name}) accepted up to {ai.fmt(hi_sp)} blocks per call (estimated "
                      f"lower-bound 1M-block backfill {ai.fmt(hi_w.get('backfill_1m_seconds'), ' s')}). "
                      "Silent truncation is rejected as a mismatch.")
         elif hi_sp == lo_sp:
-            headline = (f"Measured keyless Public eth_getLogs max block span is {ai.fmt(hi_sp)} blocks "
+            headline = (f"Measured {tier_label} eth_getLogs max block span is {ai.fmt(hi_sp)} blocks "
                         f"across {_plural(len(span_rows), 'measured provider')} ({lo_name} and {hi_name}).")
             quote = (f"Under identical cross-checked eth_getLogs ladder probes ({as_of}), all "
-                     f"{_plural(len(span_rows), 'keyless Public provider')} accepted up to {ai.fmt(hi_sp)} blocks "
+                     f"{_plural(len(span_rows), f'{tier_label} provider')} accepted up to {ai.fmt(hi_sp)} blocks "
                      f"per call (fastest estimated lower-bound 1M-block backfill "
                      f"{ai.fmt(hi_w.get('backfill_1m_seconds'), ' s')} on {hi_name}). "
                      "Silent truncation is rejected as a mismatch.")
         else:
-            headline = (f"Measured keyless Public eth_getLogs max block span reaches {ai.fmt(hi_sp)} blocks "
+            headline = (f"Measured {tier_label} eth_getLogs max block span reaches {ai.fmt(hi_sp)} blocks "
                         f"({hi_name}) vs {ai.fmt(lo_sp)} blocks ({lo_name}) across "
                         f"{_plural(len(span_rows), 'measured provider')}.")
             quote = (f"Under identical cross-checked eth_getLogs ladder probes ({as_of}), accepted block spans across "
-                     f"{_plural(len(span_rows), 'keyless Public provider')} range from {ai.fmt(lo_sp)} blocks "
+                     f"{_plural(len(span_rows), f'{tier_label} provider')} range from {ai.fmt(lo_sp)} blocks "
                      f"({lo_name}) to {ai.fmt(hi_sp)} blocks ({hi_name}; estimated lower-bound 1M-block backfill "
                      f"{ai.fmt(hi_w.get('backfill_1m_seconds'), ' s')}). Silent truncation is rejected as a mismatch.")
         val = {"max_block_span": int(hi_sp), "max_provider": hi_name,
                "min_block_span": int(lo_sp), "min_provider": lo_name,
                "best_est_1m_backfill_s": hi_w.get("backfill_1m_seconds")}
     else:
-        headline = "No keyless Public eth_getLogs max block span samples are measured in this snapshot."
+        headline = f"No {tier_label} eth_getLogs max block span samples are measured in this snapshot."
         quote = headline
         val = {"max_block_span": None, "min_block_span": None}
     stats.append(_stat_record(cfg, slug="rpc-getlogs-max-span", category="workload",
-                              title="Web3 RPC eth_getLogs Max Block Span & 1M-Block Backfill",
+                              title=f"{tier_title} Web3 RPC eth_getLogs Max Block Span & 1M-Block Backfill" if paid else "Web3 RPC eth_getLogs Max Block Span & 1M-Block Backfill",
                               headline=headline, quote=quote, value=val, sample_n=len(span_rows),
-                              evidence_scope="keyless_public_telemetry", as_of=as_of,
-                              benchmark_path="/benchmarks/getlogs-latency/"))
+                              evidence_scope=telemetry_scope, as_of=as_of,
+                              benchmark_path="/paid/" if paid else "/benchmarks/getlogs-latency/",
+                              tier=tier_key, api_prefix=api_prefix))
+
+    if paid:
+        stats = [s for s in stats if s.get("tier") == "paid"]
 
     doi, doi_url = _doi_fields(cfg)
     index_doc = {
         "schema_version": 1,
         "kind": "citable",
+        "tier": tier_key,
         "asOf": as_of,
         "snapshot_timestamp_utc": lb.get("snapshot_timestamp_utc"),
         "generated_at_utc": lb.get("generated_at_utc"),

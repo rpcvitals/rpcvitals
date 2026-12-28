@@ -231,14 +231,19 @@ def _optional(name: str) -> Any:
 
 
 def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any] | None,
-                 evidence: pathlib.Path | None, workloads: dict[str, Any], prov_cfg: dict[str, Any] | None = None) -> None:
+                 evidence: pathlib.Path | None, workloads: dict[str, Any], prov_cfg: dict[str, Any] | None = None,
+                 paid_evidence: pathlib.Path | None = None) -> None:
     md, wl_md = ai.render_leaderboard_md(lb), ai.render_workloads_md(lb)
     pricing_model, pricing_page = _optional("pricing_model"), _optional("render_pricing_page")
-    citable_mod, benchmarks_mod = _optional("render_citable"), _optional("render_benchmarks")
+    citable_mod, benchmarks_mod, seo_mod = _optional("render_citable"), _optional("render_benchmarks"), _optional("render_seo_pages")
     pricing_doc = (pricing_model.compute_pricing_catalog(lb, cfg=prov_cfg, workloads=workloads)
                    if pricing_model is not None and hasattr(pricing_model, "compute_pricing_catalog") else None)
     citable_doc, stat_docs = (citable_mod.build_citable_bundle(lb, pricing_doc=pricing_doc)
                               if citable_mod is not None and hasattr(citable_mod, "build_citable_bundle") else (None, {}))
+    paid_citable_doc, paid_stat_docs = (
+        citable_mod.build_citable_bundle(paid_lb, pricing_doc=pricing_doc)
+        if paid_lb is not None and citable_mod is not None and hasattr(citable_mod, "build_citable_bundle") else (None, {})
+    )
     public_compares = _write_compare(root, lb, pricing_doc=pricing_doc)
     compares = public_compares + (_write_compare(root, paid_lb, pricing_doc=pricing_doc) if paid_lb is not None else [])
     provs = list(lb.get("providers") or []) + list(lb.get("excluded_providers") or [])
@@ -250,6 +255,11 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
              _page_out(root, lb, "/status/", rh.render_status_html(lb)),
              _page_out(root, lb, "/methodology/", rh.render_methodology_html(lb)),
              _page_out(root, lb, "/real-workload/", rh.render_real_workload_html(lb))]
+    if paid_lb is not None:
+        paid_html = (seo_mod.render_paid_index_html(paid_lb)
+                     if seo_mod is not None and hasattr(seo_mod, "render_paid_index_html")
+                     else rh.render_index_html(paid_lb))
+        pages.append(_page_out(root, paid_lb, "/paid/", paid_html))
     has_pricing_page = pricing_doc is not None and pricing_page is not None and hasattr(pricing_page, "render_pricing_html")
     if has_pricing_page:  # -> sitemap.xml + llms.txt via ``pages``
         pages.append(_page_out(root, lb, "/pricing/", pricing_page.render_pricing_html(lb, pricing_doc)))
@@ -271,6 +281,8 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
     if og_png is not None:
         cfg = ai.site_config(lb)
         _write(root / "og" / "home.png", og_png.render_home_og_png(cfg, lb))
+        if paid_lb is not None:
+            _write(root / "og" / "paid.png", og_png.render_home_og_png(cfg, paid_lb))
         _write(root / "og" / "status.png", og_png.render_generic_og_png(cfg, "Third-Party Cloud Probe Fleet", "8 third-party cloud hubs, ASN & NTP drift", ["8 Hubs", "Multi-Region", "Open Telemetry"]))
         _write(root / "og" / "methodology.png", og_png.render_generic_og_png(cfg, "Benchmark Methodology", "6-dim scoring weights, NR-01..08 neutrality & verify", ["6-Dim Score", "Open Source", "NR-01..08"]))
         _write(root / "og" / "real-workload.png", og_png.render_generic_og_png(cfg, "Real-Workload Track", "Deep Archive, eth_getLogs 1M backfill & multi-chain", ["Deep Archive", "eth_getLogs", "Multi-Chain"]))
@@ -318,7 +330,21 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
             _write(root / "api" / "stat" / f"{s_slug}.json", s_doc)
             docs[f"stat/{s_slug}.json"] = s_doc
     if paid_lb is not None:
-        docs.update({"paid/leaderboard.json": paid_lb, "paid/leaderboard.md": ai.render_leaderboard_md(paid_lb)})
+        paid_md = ai.render_leaderboard_md(paid_lb)
+        paid_ev_txt = "".join(
+            json.dumps(ln, ensure_ascii=False, sort_keys=True) + "\n" for ln in evidence_lines(paid_lb, paid_evidence)
+        )
+        paid_api = {
+            "leaderboard.json": paid_lb, "leaderboard.md": paid_md,
+            "workloads.json": workloads_doc(paid_lb), "evidence/latest.jsonl": paid_ev_txt,
+        }
+        if paid_citable_doc is not None:
+            paid_api["citable.json"] = paid_citable_doc
+            for s_slug, s_doc in paid_stat_docs.items():
+                paid_api[f"stat/{s_slug}.json"] = s_doc
+        for name, body in paid_api.items():
+            docs[f"paid/{name}"] = body
+            _write(root / "paid" / "api" / "v1" / name, body)
     for name, body in docs.items():
         _write(root / "api" / "v1" / name, body)
     _write(root / "404.html", _fix_links(_hook(rh, "render_404_html", lambda _lb: _fallback_list(
@@ -347,7 +373,7 @@ def _load_lb(path: pathlib.Path, cfg: dict[str, Any], workloads: dict[str, Any],
 
 def build_site(input_path: pathlib.Path, out_dir: pathlib.Path, config_path: pathlib.Path | None = None,
                paid_input: pathlib.Path | None = None, evidence: pathlib.Path | None = None,
-               indexnow_key: str | None = None) -> dict[str, Any]:
+               indexnow_key: str | None = None, paid_evidence: pathlib.Path | None = None) -> dict[str, Any]:
     cfg, workloads = leaderboard.load_config(config_path), leaderboard.load_workloads(config_path)
     lb = _load_lb(input_path, cfg, workloads)
     paid_lb = _load_lb(paid_input, cfg, workloads, tier="paid") if paid_input is not None else None
@@ -357,7 +383,7 @@ def build_site(input_path: pathlib.Path, out_dir: pathlib.Path, config_path: pat
     try:
         for d in (stage, old):
             shutil.rmtree(d, ignore_errors=True)
-        _materialize(stage, lb, paid_lb, evidence, workloads, cfg)
+        _materialize(stage, lb, paid_lb, evidence, workloads, cfg, paid_evidence=paid_evidence)
         key = (indexnow_key if indexnow_key is not None else os.environ.get("RPCVITALS_INDEXNOW_KEY", "")).strip()
         if key:
             if not re.fullmatch(r"[A-Za-z0-9-]{8,128}", key):
@@ -383,10 +409,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Neutral provider config JSON.")
     parser.add_argument("--out", default="dist", help="Output directory, replaced atomically on success.")
     parser.add_argument("--paid-input", help="Optional Paid-tier snapshot JSON (published under strictly separate paths).")
+    parser.add_argument("--paid-evidence", help="Optional Paid-tier evidence JSONL (strictly isolated to paid paths).")
     parser.add_argument("--evidence", help="Optional evidence JSONL; field-whitelisted and sanitized line by line.")
     parser.add_argument("--indexnow-key", default=None, help="Optional IndexNow key; writes <key>.txt into dist.")
     args = parser.parse_args(argv)
-    opt = {k: pathlib.Path(v) if v else None for k, v in (("paid_input", args.paid_input), ("evidence", args.evidence))}
+    opt = {k: pathlib.Path(v) if v else None for k, v in (
+        ("paid_input", args.paid_input), ("paid_evidence", args.paid_evidence), ("evidence", args.evidence))}
     lb = build_site(pathlib.Path(args.input), pathlib.Path(args.out), pathlib.Path(args.config),
                     indexnow_key=args.indexnow_key, **opt)
     print(f"[ok] materialized {len(lb['providers'])} providers into {args.out}")

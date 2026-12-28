@@ -405,7 +405,7 @@ def render_compare_og_svg(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: di
 def _topbar(lb: dict[str, Any], cfg: dict[str, str], current: str) -> str:
     on, n = ai.online_probes(lb), len(ai.hubs_of(lb)) or 8
     paid = ai.is_paid(lb.get("tier"))
-    items = [(("/#tier-paid" if paid and h == "/compare/" else h), t) for h, t in PRIMARY_NAV] + [("/status/", f"Probes ({on}/{n})")]
+    items = [(("/paid/" if paid and h == "/compare/" else h), t) for h, t in PRIMARY_NAV] + [("/status/", f"Probes ({on}/{n})")]
     nav = "".join(f'<a href="{h}"{" aria-current=" + chr(34) + "page" + chr(34) if h == current else ""}>{esc(t)}</a>'
                   for h, t in items)
     api = "".join(f'<li><a href="{h}">{esc(t)}</a></li>' for h, t in API_LINKS)
@@ -712,14 +712,15 @@ def _seo_mod() -> Any:
 
 def render_index_html(lb: dict[str, Any], paid_lb: dict[str, Any] | None = None) -> str:
     cfg, hubs, seo = site_cfg(lb), ai.hubs_of(lb), _seo_mod()
-    paid = _tier_sections(dict(paid_lb, tier="paid")) if paid_lb and paid_lb.get("providers") else _section(
-        "Paid / Production Tier", "<p class='empty'>The Paid Tier is a strictly separate view and is pending onboarding of standard "
-        "paid keys for every provider under identical request rates. Paid results are never mixed or cross-ranked with Public / "
-        "Free results.</p>")
+    p_rows = [r for r in ((paid_lb or {}).get("providers") or []) if isinstance(r, dict)]
+    if p_rows:
+        top = next((r for r in p_rows if r.get("rank") is not None), p_rows[0])
+        paid = _section("Paid / Production Tier", f"<p class='note'>Dedicated Paid / Production Tier benchmark ({len(p_rows)} configured providers, never mixed with Public). Top measured: <strong>{esc(top.get('provider'))}</strong> (6-Dim {ai.fmt(ai.provider_score(top))}, P50 {ai.fmt(top.get('global_hub_p50_ms'), ' ms')}). <a href='/paid/'><strong>Open full Paid / Production Tier leaderboard &amp; Pareto frontier &rarr;</strong></a> &middot; <a href='/api/v1/paid/leaderboard.json'>Paid JSON</a> &middot; <a href='/api/v1/paid/evidence/latest.jsonl'>Paid Evidence</a></p>")
+    else:
+        paid = _section("Paid / Production Tier", "<p class='empty'>The Paid Tier is a strictly separate view and is pending onboarding of standard paid keys for every provider under identical request rates. Paid results are never mixed or cross-ranked with Public / Free results.</p>")
     tiers = "".join(f'<button class="tier-btn" type="button" data-tier="{k}" aria-pressed="{p}" onclick="showTier(this)">{t}</button>'
                     for k, p, t in (("public", "true", "Public / Free Tier"), ("paid", "false", "Paid / Production Tier")))
-    meta = (f"{_snap(lb)} &middot; Open-source reproducible telemetry &middot; {ai.online_probes(lb)}/{len(hubs)} third-party cloud hubs live &middot; "
-            f"Mode: {esc(human(ai.collection_mode(lb)))}")
+    meta = f"{_snap(lb)} &middot; Open-source reproducible telemetry &middot; {ai.online_probes(lb)}/{len(hubs)} third-party cloud hubs live &middot; Mode: {esc(human(ai.collection_mode(lb)))}"
     faq_html = seo.render_home_faq_section(lb, cfg)[0] if seo is not None else ""
     ld = seo.build_home_json_ld(lb, cfg) if seo is not None else _json_ld(lb)
     body = "\n".join([
@@ -804,7 +805,7 @@ def render_compare_html(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: dict
     chain_html = "<h3>Multi-Chain Coverage</h3>" + _table(["Chain", esc(na_), esc(nb)], chain_rows) if chains else ""
     lb_api = "/api/v1/leaderboard-paid.json" if paid else "/api/v1/leaderboard.json"
     meta = "".join(f'<span class="meta-item">{x}</span>' for x in (
-        _snap(lb), f"Tier: {esc(cj['tier'])}", f"<a href=\"{'/#tier-paid' if paid else '/'}\">&larr; Back to leaderboard</a>",
+        _snap(lb), f"Tier: {esc(cj['tier'])}", f"<a href=\"{'/paid/' if paid else '/'}\">&larr; Back to leaderboard</a>",
         f"<a href=\"{esc(cj['api_url'])}\">Compare JSON</a>", f"<a href=\"{esc(cj['markdown_url'])}\">Compare MD</a>", f"<a href=\"{lb_api}\">Leaderboard JSON</a>"))
     delta = f"&Delta; ({esc(na_)} &minus; {esc(nb)})"
     delta_th = (f'<th aria-label="{delta}"><span class="th-full">{delta}</span>'
@@ -841,14 +842,13 @@ def render_compare_html(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: dict
         *([] if pricing_only else [_metric_table("Real-Workload Comparison", cj["real_workload"], na_, nb,
                                                  f"<p class='note'>{esc(ai.ESTIMATE_NOTE)}</p>", chain_html, NA_FOOTNOTE)]),
         _section("Reproduce Locally", f"<table><tbody>{repro}</tbody></table>")])
-    desc = (f"Independent head-to-head Web3 RPC benchmark & pricing comparison of {na_} vs {nb}: effective $/1M cost, "
-            f"monthly TCO, 6-dim score and {n_hubs}-city latency.")
+    desc = (f"Paid-tier Web3 RPC benchmark & pricing comparison of {na_} vs {nb}: 6-dim score, effective $/1M cost, monthly TCO and {n_hubs}-city latency." if paid else f"Independent head-to-head Web3 RPC benchmark & pricing comparison of {na_} vs {nb}: effective $/1M cost, monthly TCO, 6-dim score and {n_hubs}-city latency.")
     dataset = (seo._dataset(lb, f"{na_} vs {nb} RPC benchmark", desc, cj["html_url"],
                             (("application/json", cj["api_url"]), ("text/markdown", cj["markdown_url"])))
                if seo and hasattr(seo, "_dataset") else {"@type": "Dataset", "name": f"{na_} vs {nb} RPC benchmark", "description": desc, "url": o + cj["html_url"], "license": cfg.get("data_license_url") or f"{cfg['public_repo_url']}/blob/main/LICENSE", "creator": {"@type": "Organization", "name": cfg["brand_name"], "url": o + "/"}})
     extra_ld = (dataset, seo.compare_faq_ld(lb, prov_a, prov_b, cj)) if seo and hasattr(seo, "compare_faq_ld") else (dataset,)
     ld = _ld_page(lb, f"{na_} vs {nb}", cj["html_url"], desc, [("Leaderboard", "/"), ("Compare", "/compare/"), (f"{na_} vs {nb}", cj["html_url"])], extra_ld)
-    title = f"{na_} vs {nb} RPC Pricing & Cost per 1M — {cfg['brand_name']}" if pricing_only else f"{na_} vs {nb} RPC Benchmark — {cfg['brand_name']}"
+    title = f"{na_} vs {nb} Paid RPC Benchmark — {cfg['brand_name']}" if paid else (f"{na_} vs {nb} RPC Pricing & Cost per 1M — {cfg['brand_name']}" if pricing_only else f"{na_} vs {nb} RPC Benchmark — {cfg['brand_name']}")
     return _page(title, desc, cj["html_url"], body, ld, lb=lb, og_image=f"/og{cj['html_url'].rstrip('/')}.png", current="/compare/")
 
 def _find_row(lb: dict[str, Any], prov: Any) -> dict[str, Any]:

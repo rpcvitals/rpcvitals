@@ -937,3 +937,38 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
                    trail=[("Chains", "/chains/"), (label, path)], faq=faq,
                    dataset=_dataset(lb, f"{label} Web3 RPC provider benchmark ({brand})", desc, path),
                    og=f"/og/chains/{ai.slugify_provider(chain)}.png", current="/chains/")
+
+
+# ---------------------------------------------------------------- /paid/
+def render_paid_index_html(paid_lb: dict[str, Any]) -> str:
+    """Dedicated SEO-indexable Paid / Production Tier dashboard at ``/paid/`` (isolated from Public)."""
+    lb = dict(paid_lb, tier="paid")
+    cfg, hubs = rh.site_cfg(lb), ai.hubs_of(lb)
+    brand, o = cfg["brand_name"], cfg["site_origin"]
+    title = _title(brand, "Paid Production Web3 RPC Leaderboard", "Paid Web3 RPC Benchmark")
+    desc = _fit([
+        f"Independent Paid / Production Tier Web3 RPC benchmark across {len(hubs) or 8} third-party cloud hubs:",
+        "6-dim composite score, Pareto latency-vs-cost frontier, head freshness and Real-Workload backfill.",
+    ])
+    meta = (f"{rh._snap(lb)} &middot; Strictly separate Paid / Production Tier &middot; "
+            f"{ai.online_probes(lb)}/{len(hubs) or 8} third-party cloud hubs live &middot; "
+            f"<a href='/'>&larr; Public / Free Tier</a>")
+    ranked = [r for r in lb.get("providers") or [] if not ai.provider_meta(lb, r)["provisional"]]
+    extra_dist = (("application/json", "/api/v1/paid/leaderboard.json"),
+                  ("text/markdown", "/api/v1/paid/leaderboard.md"),
+                  ("application/x-ndjson", "/api/v1/paid/evidence/latest.jsonl"))
+    ds = _dataset(lb, f"{brand} Paid Production Web3 RPC Benchmark", desc, "/paid/", extra_dist)
+    ld = {"@context": "https://schema.org", "@graph": [
+        ds,
+        {"@type": "ItemList", "name": f"{brand} paid tier ranking (6-dim composite, ranked rows only)",
+         "itemListOrder": "https://schema.org/ItemListOrderAscending",
+         "itemListElement": [{"@type": "ListItem", "position": r.get("rank") or i, "name": str(r.get("provider"))}
+                             for i, r in enumerate(ranked, 1)]},
+    ]}
+    body = "\n".join([
+        rh._header(f"{brand} — Paid / Production Tier", meta),
+        rh._kpis(lb),
+        f'    <div id="tier-paid">\n{rh._tier_sections(lb, anchors=True)}\n    </div>',
+    ])
+    return rh._page(title, desc, "/paid/", body, ld, lb=lb, og_image="/og/paid.png", current="/paid/")
+

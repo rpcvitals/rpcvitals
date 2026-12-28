@@ -80,7 +80,10 @@ MACHINE_ENDPOINTS: list[tuple[str, str]] = [
     ("/compare/{a}-vs-{b}/", "Static pairwise comparison landing pages (slugs sorted alphabetically)"),
     ("/", "One-page dashboard with Schema.org Dataset + ItemList JSON-LD"),
     ("/sitemap.xml", "Canonical directory-route page list (every URL is materialized)")]
-PAID_ENDPOINTS = [("/paid/compare/{a}-vs-{b}/", "Paid-tier comparison pages (listed only once a real Paid snapshot ships)")]
+PAID_ENDPOINTS = [
+    ("/paid/", "Paid / Production Tier leaderboard & Pareto frontier (listed only once a real Paid snapshot ships)"),
+    ("/paid/compare/{a}-vs-{b}/", "Paid-tier comparison pages (listed only once a real Paid snapshot ships)"),
+]
 
 DISCLOSURE = ("Independent third-party multi-region cloud vantage points; zero provider-colocated probes; strict Paid vs Public tier "
               "isolation (never cross-tier ranked); real JSON-RPC POST with result/error semantic validation; every provider "

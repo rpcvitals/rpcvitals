@@ -290,7 +290,13 @@ class TestProbeDaemon(unittest.TestCase):
             return {"ok": False, "error": f"curl: (6) failed {url}", "polluted": True} if "paid" in url else {
                 "ok": True, "warm_ttfb": {"count": 4, "p50": 42.0, "p95": 50.0, "max": 55.0}, "http_codes": {"200": 5}}
 
-        def rpc(url, method, _params):
+        def rpc(url, method, params):
+            if method == "eth_getLogs":
+                f = params[0]
+                span = int(f["toBlock"], 16) - int(f["fromBlock"], 16) + 1
+                return True, [{}] * ctx.getlogs_expected_counts.get(span, 0), None, 30.0
+            if method == ctx.archive_probe["method"] and ctx.archive_probe.get("expected") is not None:
+                return True, ctx.archive_probe["expected"], None, 12.0
             return (True, "0x10", None, 12.0) if method == "eth_blockNumber" else (True, "0x0", None, 30.0)
 
         race = lambda provs, _s: {"blocks": [{"block": 16, "rankings": [
@@ -587,6 +593,60 @@ class TestDaemonConcurrency(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertEqual(res["ingest"], {"skipped": "disk_critical"})
             self.assertIn("ingest_skipped:disk_critical", res.get("errors") or [])
+
+    def test_wave2_getlogs_rejects_malformed_and_store_rejects_negative_freshness(self) -> None:
+        args = daemon.build_parser().parse_args(["--region-id", "eu-fra", "--sink-dir", "unused"])
+        ctx = daemon.ProbeContext(CFG, args)
+        for bad_res in ([], {}, False, [{}]):
+            def bad_rpc(_u, method, _p, _val=bad_res):
+                if method == "eth_getLogs":
+                    return True, _val, None, 15.0
+                return True, ctx.archive_probe["expected"], None, 10.0
+            recs = daemon.probe_workload(ctx, "public", [("Alpha", "https://alpha.example/")], self_ts(), bad_rpc)
+            gl = next(r for r in recs if r["workload"] == "getlogs_1000")
+            self.assertFalse(gl["ok"], f"must reject malformed getLogs result {bad_res!r}")
+            self.assertIsNone(gl["block_span"])
+
+        with tempfile.TemporaryDirectory() as td:
+            conn = store.connect(pathlib.Path(td) / "neg.sqlite3")
+            try:
+                verdict = store.ingest_record(conn, {
+                    "kind": "freshness", "ts_epoch": self_ts(), "env": "rpcvitals-prod",
+                    "region_id": "eu-fra", "tier": "public", "chain": "eth", "block": 999,
+                    "leader": "A", "deltas_ms": {"A": -200.0, "B": 10.0},
+                }, env="rpcvitals-prod")
+                self.assertEqual(verdict, "skipped:invalid_freshness")
+            finally:
+                conn.close()
+
+    def test_wave2_request_p95_method_reliability_and_multi_region_freshness(self) -> None:
+        rows = [
+            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 20.0, "p95_ms": 45.0, "p99_ms": 60.0,
+             "error": None, "city": "Frankfurt", "continent": "EU", "method": "eth_blockNumber",
+             "region_id": "eu-fra", "attempted_count": 3, "success_count": 3},
+            {"provider": PA, "chain": "eth", "ok": 0, "p50_ms": None, "p95_ms": None, "p99_ms": None,
+             "error": "http_503", "city": "Frankfurt", "continent": "EU", "method": "eth_call",
+             "region_id": "eu-fra", "attempted_count": 3, "success_count": 0},
+            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 360.0, "p95_ms": 45.0, "p99_ms": 60.0,
+             "error": None, "city": "Sydney", "continent": "OC", "method": "eth_blockNumber",
+             "region_id": "oc-syd", "attempted_count": 3, "success_count": 3},
+        ]
+        lat = agg.aggregate_latency(rows, ["Frankfurt", "Sydney"], [PA])
+        self.assertEqual(lat["method_reliability"][PA], {"eth_blockNumber": 1.0, "eth_call": 0.0})
+        self.assertEqual(lat["reliability_24h"][PA]["p95_ms"], 45.0)
+        self.assertAlmostEqual(lat["reliability_24h"][PA]["success_rate"], 6 / 9, places=3)
+
+        # Multi-region freshness keeps both EU and NA regions and drops single-provider blocks.
+        f_rows = [
+            {"continent": "EU", "chain": "eth", "block": 100, "leader": PA,
+             "deltas_json": json.dumps({PA: 0.0, PB: 25.0}), "region_id": "eu-fra", "slot_timestamp": 1000},
+            {"continent": "NA", "chain": "eth", "block": 101, "leader": PB,
+             "deltas_json": json.dumps({PA: 15.0, PB: 0.0}), "region_id": "na-ewr", "slot_timestamp": 1012},
+            {"continent": "NA", "chain": "eth", "block": 102, "leader": PA,
+             "deltas_json": json.dumps({PA: 0.0}), "region_id": "na-ewr", "slot_timestamp": 1024},
+        ]
+        fr = agg.aggregate_freshness(f_rows)["eth_mainnet_samples"]
+        self.assertEqual([(s["block"], s["region_id"]) for s in fr], [(100, "eu-fra"), (101, "na-ewr")])
 
 
 def self_ts() -> float:

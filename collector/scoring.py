@@ -184,8 +184,9 @@ def extract_metrics(m: dict[str, Any]) -> dict[str, Any]:
         fresh = FAILED
     total: Any = _num(m.get("total_data_freshness_ms"))
     if total is None:
-        total = FAILED if fresh == FAILED or _failed(m, "total_data_freshness_ms") else \
-            compute_total_data_freshness(fresh, p95)
+        fresh_rpc_p95 = _num(m.get("freshness_rpc_p95_ms"))
+        total = (FAILED if (fresh == FAILED or p95 == FAILED or _failed(m, "total_data_freshness_ms"))
+                 else compute_total_data_freshness(fresh, fresh_rpc_p95 if fresh_rpc_p95 is not None else p95))
     uptime = _num(m.get("uptime_pct"), upper=100.0)
     jitter = _num(m.get("jitter_ratio"))
     p99 = _num(m.get("latency_p99_ms"))

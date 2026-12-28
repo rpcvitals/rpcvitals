@@ -43,7 +43,11 @@ TREND_DAYS = 7
 EXIT_BUSY = 75  # EX_TEMPFAIL: another aggregator instance holds the DB lock
 GATE_TIMEOUT_SECS = 300.0
 # Window queries project only the aggregated columns (never the bulky ``raw`` evidence column).
-_LAT_COLS = "provider, chain, ok, p50_ms, p95_ms, p99_ms, error, city, continent, method"
+_LAT_COLS = (
+    "provider, chain, ok, p50_ms, p95_ms, p99_ms, error, city, continent, method, region_id, "
+    "json_extract(raw, '$.attempted_count') AS attempted_count, "
+    "json_extract(raw, '$.success_count') AS success_count"
+)
 _FRESH_COLS = "continent, chain, block, leader, deltas_json, region_id, slot_timestamp"
 # ``oldest_block`` has no column of its own: one scalar is extracted from ``raw`` in SQL (the blob never leaves SQLite).
 _WL_COLS = ("provider, workload, block_span, ok, latency_ms, est_1m_backfill_secs, "
@@ -159,14 +163,22 @@ def configured_providers(cfg: dict[str, Any], tier: str) -> list[str] | None:
             and (p.get("public_eth_url") or p.get("public_chains"))]
 
 
+def _rget(row: Any, key: str, default: Any = None) -> Any:
+    if isinstance(row, dict):
+        return row.get(key, default)
+    return row[key] if key in row.keys() else default
+
+
 def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list[str] | None = None) -> dict[str, Any]:
     """8-hub P50 matrix, EU/APAC per-method POST P50, 24h reliability, multichain matrix, coverage (one tier).
-    Survivor-bias free: an all-failed hub is published as ``null`` and every attempt stays in the denominator;
+    Survivor-bias free: an all-failed hub/method is published as ``null`` and every attempt stays in the denominator;
     P95/P99 come only from request-level per-sample ``p95_ms`` / ``p99_ms``, never from hub P50s."""
     tree = lambda: defaultdict(lambda: defaultdict(list))  # noqa: E731 - no per-row default allocations
     hub_vals: dict[str, dict[str, list[float]]] = tree()
     vantage_vals: dict[str, dict[str, dict[str, list[float]]]] = {"eu_vantage": tree(), "apac_vantage": tree(), "na_vantage": tree()}
     chain_vals: dict[str, dict[str, list[float]]] = tree()
+    method_counts: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    region_p95: dict[str, dict[str, list[float]]] = tree()
     rel: dict[str, dict[str, Any]] = {}
     empty: dict[str, Any] = {"total": 0, "ok": 0}
     allowed = set(configured) if configured is not None else None
@@ -174,12 +186,26 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
         prov, chain, ok, raw_p50, city = r["provider"], r["chain"], bool(r["ok"]), r["p50_ms"], r["city"]
         if allowed is not None and prov not in allowed:
             continue
-        bucket = rel.get(prov) or rel.setdefault(prov, {"total": 0, "ok": 0, "p50": [], "p95": [], "p99": [],
-                                                        "errors": {}})
+        bucket = rel.get(prov) or rel.setdefault(prov, {
+            "total": 0, "ok": 0, "req_attempted": 0, "req_ok": 0, "has_req_counts": True,
+            "p50": [], "p95": [], "p99": [], "errors": {},
+        })
         bucket["total"] += 1
+        att, succ = _rget(r, "attempted_count"), _rget(r, "success_count")
+        if (isinstance(att, int) and not isinstance(att, bool) and att > 0
+                and isinstance(succ, int) and not isinstance(succ, bool) and 0 <= succ <= att):
+            bucket["req_attempted"] += att
+            bucket["req_ok"] += succ
+        else:
+            bucket["has_req_counts"] = False
         hub = str(city) if chain == "eth" and city else None
+        method = r["method"]
         if hub:
             hub_vals[hub][prov]  # noqa: B018 - registers the attempt: an all-failed hub publishes null
+            cont = r["continent"]
+            vantage = "eu_vantage" if cont == EU_CONTINENT else ("apac_vantage" if cont in APAC_CONTINENTS else "na_vantage")
+            vantage_vals[vantage][prov][method]  # noqa: B018 - registers failed method in denominator
+            method_counts[prov][method][0] += 1
         if not ok or raw_p50 is None:
             err = str(r["error"] or ("missing_p50" if ok else "unknown")).split(":")[0][:40]
             bucket["errors"][err] = bucket["errors"].get(err, 0) + 1
@@ -194,21 +220,35 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
         if not hub:
             continue
         hub_vals[hub][prov].append(p50)
-        cont = r["continent"]
-        vantage = "eu_vantage" if cont == EU_CONTINENT else ("apac_vantage" if cont in APAC_CONTINENTS else "na_vantage")
-        vantage_vals[vantage][prov][r["method"]].append(p50)
+        vantage_vals[vantage][prov][method].append(p50)
+        method_counts[prov][method][1] += 1
+        rid = _rget(r, "region_id")
+        if rid and r["p95_ms"] is not None:
+            region_p95[prov][str(rid)].append(float(r["p95_ms"]))
 
     ordered = hubs + sorted(c for c in hub_vals if c not in hubs)
     hub_matrix = {c: {p: _median(v) for p, v in sorted(hub_vals[c].items())} for c in ordered if c in hub_vals}
     post = {vk: {p: {m: _median(v) for m, v in sorted(ms.items())} for p, ms in sorted(vv.items())}
             for vk, vv in vantage_vals.items() if vk in ("eu_vantage", "apac_vantage") or vv}
+    method_rel = {
+        p: {m: _round(ok_c / tot_c, 4) for m, (tot_c, ok_c) in sorted(ms.items()) if tot_c > 0}
+        for p, ms in sorted(method_counts.items())
+    }
     reliability: dict[str, Any] = {}
     for prov, b in sorted(rel.items()):
         p50, p95, p99 = _median(b["p50"]), _median(b["p95"]), _pct(b["p99"], 99.0)
+        use_req = b["has_req_counts"] and b["req_attempted"] > 0
+        denom = b["req_attempted"] if use_req else b["total"]
+        numer = b["req_ok"] if use_req else b["ok"]
+        sr = _round(numer / denom, 4) if denom else None
         reliability[prov] = {
-            "samples": b["total"], "success_rate": _round(b["ok"] / b["total"], 4) if b["total"] else None,
-            "error_rate": _round(1 - b["ok"] / b["total"], 4) if b["total"] else None,
+            "samples": b["total"],
+            "request_attempts": b["req_attempted"] if use_req else None,
+            "request_successes": b["req_ok"] if use_req else None,
+            "success_rate": sr,
+            "error_rate": _round(1 - numer / denom, 4) if denom else None,
             "p50_ms": p50, "p95_ms": p95, "p99_ms": p99,
+            "region_p95_ms": {rid: _median(vs) for rid, vs in sorted(region_p95.get(prov, {}).items()) if vs},
             "tail_source": "request_samples" if (p95 is not None or p99 is not None) else None,
             "jitter_p99_p50": _round(p99 / p50, 2) if (p50 and p99 is not None) else None,
             "error_breakdown": dict(sorted(b["errors"].items())),
@@ -218,21 +258,25 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
     coverage = {p: {"records": b["total"], "ok_records": b["ok"],
                     "status": "no_data" if not b["total"] else ("measured" if b["ok"] else "all_failed")}
                 for p in (configured if configured is not None else sorted(rel)) for b in (rel.get(p) or empty,)}
-    return {"competitor_8hub_post_p50_ms": hub_matrix, "post_p50_ms": post, "reliability_24h": reliability,
-            "multichain_matrix": multichain, "providers_coverage": coverage}
+    return {"competitor_8hub_post_p50_ms": hub_matrix, "post_p50_ms": post, "method_reliability": method_rel,
+            "reliability_24h": reliability, "multichain_matrix": multichain, "providers_coverage": coverage}
 
 
 def aggregate_freshness(rows: list[sqlite3.Row]) -> dict[str, Any]:
-    eu_samples: list[dict[str, Any]] = []
-    other_samples: list[dict[str, Any]] = []
+    samples: list[dict[str, Any]] = []
     for r in rows:
         if r["chain"] != "eth":
             continue
+        raw_deltas = json.loads(r["deltas_json"])
+        if not isinstance(raw_deltas, dict):
+            continue
+        clean = {str(k): float(v) for k, v in raw_deltas.items()
+                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) >= 0}
+        if len(clean) < 2:
+            continue  # require >=2 independent providers to form a valid relative freshness race
         slot = {} if r["slot_timestamp"] is None else {"slot_timestamp": r["slot_timestamp"]}
-        item = {"block": r["block"], "leader": r["leader"], "deltas_ms": json.loads(r["deltas_json"]),
-                "region_id": r["region_id"], **slot}
-        (eu_samples if r["continent"] == EU_CONTINENT else other_samples).append(item)
-    samples = eu_samples if eu_samples else other_samples
+        samples.append({"block": r["block"], "leader": r["leader"], "deltas_ms": clean,
+                        "region_id": r["region_id"], **slot})
     samples.sort(key=lambda s: (s["block"], s["region_id"]))
     return {"eth_mainnet_samples": samples[-FRESHNESS_SAMPLES_MAX:]}
 
@@ -450,26 +494,24 @@ def run_gate(build_out: pathlib.Path, out_dir: pathlib.Path, config: pathlib.Pat
         return {"ok": False, "steps": [{"step": "layout", "returncode": "build_out_overlaps_out_dir"}]}
     paid_snap, paid_dest = out_dir / "snapshot_paid.json", build_out / "paid"
     pub_ev, paid_ev = out_dir / "evidence_public.jsonl", out_dir / "evidence_paid.jsonl"
-    public_extra = (["--paid-input", str(paid_snap)] if paid_snap.is_file() else []) + (
-        ["--evidence", str(pub_ev)] if pub_ev.is_file() else [])
-    paid_stage = build_out.parent / f".{build_out.name}-paid-{os.getpid()}"
-    targets = [("public", out_dir / "snapshot_public.json", build_out, public_extra)]
-    shutil.rmtree(paid_stage, ignore_errors=True)
-    if paid_snap.is_file():
-        targets.append(("paid", paid_snap, paid_stage, ["--evidence", str(paid_ev)] if paid_ev.is_file() else []))
-    for tier, snap, dest, extra in targets:
-        proc = _run_step(runner, [sys.executable, str(REPO_ROOT / "site" / "build_site.py"), "--input", str(snap),
-                                  "--config", str(config), "--out", str(dest), *extra], timeout)
-        steps.append({"step": f"build_site:{tier}", "returncode": proc.returncode if proc else "timeout"})
-        if proc is None or proc.returncode != 0:
-            shutil.rmtree(paid_stage, ignore_errors=True)
-            sys.stderr.write(proc.stderr[-2000:] if proc else f"build_site:{tier} timed out after {timeout}s\n")
-            return {"ok": False, "steps": steps}
-    if paid_stage.is_dir() and (clashes := _merge_tree(paid_stage, paid_dest)):
-        steps.append({"step": "merge_paid_tree", "returncode": 1, "clashes": clashes[:20]})
+    build_extra = (
+        (["--paid-input", str(paid_snap)] if paid_snap.is_file() else [])
+        + (["--paid-evidence", str(paid_ev)] if (paid_snap.is_file() and paid_ev.is_file()) else [])
+        + (["--evidence", str(pub_ev)] if pub_ev.is_file() else [])
+    )
+    proc = _run_step(runner, [sys.executable, str(REPO_ROOT / "site" / "build_site.py"),
+                              "--input", str(out_dir / "snapshot_public.json"),
+                              "--config", str(config), "--out", str(build_out), *build_extra], timeout)
+    steps.append({"step": "build_site", "returncode": proc.returncode if proc else "timeout"})
+    if proc is None or proc.returncode != 0:
+        sys.stderr.write(proc.stderr[-2000:] if proc else f"build_site timed out after {timeout}s\n")
         return {"ok": False, "steps": steps}
-    leaks = {tier: _foreign_evidence(dest / "api" / "v1" / "evidence" / "latest.jsonl", tier)
-             for tier, dest in (("public", build_out), ("paid", paid_dest)) if tier == "public" or paid_snap.is_file()}
+    leaks = {"public": _foreign_evidence(build_out / "api" / "v1" / "evidence" / "latest.jsonl", "public")}
+    if paid_snap.is_file():
+        leaks["paid"] = (
+            _foreign_evidence(build_out / "api" / "v1" / "paid" / "evidence" / "latest.jsonl", "paid")
+            + _foreign_evidence(paid_dest / "api" / "v1" / "evidence" / "latest.jsonl", "paid")
+        )
     steps.append({"step": "evidence_isolation", "returncode": 1 if any(leaks.values()) else 0, "foreign": leaks})
     if any(leaks.values()):
         return {"ok": False, "steps": steps}

@@ -69,15 +69,19 @@ class TestPareto(unittest.TestCase):
         self.assertFalse(hasattr(rh, "_pareto_points"))
 
     def test_public_tier_shows_note_only_paid_tier_draws(self) -> None:
+        import render_seo_pages as seo  # noqa: E402
         lb = build_lb()
-        out = rh.render_index_html(lb, paid_lb=_paid(build_lb()))
+        paid_lb = _paid(build_lb())
+        out = rh.render_index_html(lb, paid_lb=paid_lb)
         pub = out.split('id="tier-public"', 1)[1].split('id="tier-paid"', 1)[0]
-        paid = out.split('id="tier-paid"', 1)[1]
+        paid_summary = out.split('id="tier-paid"', 1)[1]
         _non_pareto_svgs_only(self, pub)
         self.assertIn("pareto-public-note", pub)
         self.assertIn("/pricing/", pub)
-        self.assertIn("<svg", paid)
-        self.assertIn('data-pareto="front"', paid)
+        self.assertIn("href='/paid/'", paid_summary)
+        paid_page = seo.render_paid_index_html(paid_lb)
+        self.assertIn("<svg", paid_page)
+        self.assertIn('data-pareto="front"', paid_page)
 
     def test_unpriced_providers_are_labelled_not_plotted_on_frontier(self) -> None:
         svg = rh.render_pareto_svg(_priced_rows([("A", 10, 5), ("B", 20, 2), ("Free", 15, None), ("Neg", 12, -1.0)]))
@@ -256,19 +260,21 @@ class TestCompare(unittest.TestCase):
         self.assertNotIn("class='pair-nav'", rh.render_compare_html(self.lb, self.a, self.b, pairs=[(self.a, self.b)]))
 
     def test_paid_compare_uses_paid_prefix(self) -> None:
+        import render_seo_pages as seo  # noqa: E402
         paid = _paid(self.lb)
         c = self.lb["providers"][2]
         out = rh.render_compare_html(paid, self.a, self.b, pairs=[(self.a, c)])
         self.assertIn(f'rel="canonical" href="{ai.SITE_ORIGIN}/paid/compare/alpha-nodes-vs-bravo-rpc/"', out)
         self.assertIn('href="/paid/compare/alpha-nodes-vs-charlie-cloud/"', out)
-        self.assertIn('href="/#tier-paid"', out)
+        self.assertIn('href="/paid/"', out)
         self.assertIn('href="/api/v1/paid/compare/alpha-nodes-vs-bravo-rpc.json"', out)
         self.assertNotRegex(out, r'href="/compare/')
         cj = ai.render_compare_json(paid, self.a, self.b)
         self.assertEqual(cj["html_url"], "/paid/compare/alpha-nodes-vs-bravo-rpc/")
         self.assertEqual(cj["api_url"], "/api/v1/paid/compare/alpha-nodes-vs-bravo-rpc.json")
+        paid_page = seo.render_paid_index_html(paid)
+        self.assertIn('href="/paid/compare/', paid_page)
         idx = rh.render_index_html(self.lb, paid_lb=paid)
-        self.assertIn('href="/paid/compare/', idx.split('id="tier-paid"', 1)[1])
         self.assertNotIn('href="/paid/compare/', idx.split('id="tier-paid"', 1)[0])
 
 

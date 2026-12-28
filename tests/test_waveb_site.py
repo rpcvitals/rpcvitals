@@ -236,6 +236,26 @@ class TestBuildSite(unittest.TestCase):
             doc = json.loads((api / "paid" / "compare" / f"{slug}.json").read_text(encoding="utf-8"))
             self.assertEqual((doc["tier"], doc["html_url"]), ("paid", f"/paid/compare/{slug}/"))
             self.assertIn(f"/paid/compare/{slug}/", page.read_text(encoding="utf-8"))
+        # Paid index, Paid SEO (canonicals, titles, descriptions, sitemap, 28 KiB gzip), and Paid citable isolation.
+        import gzip
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+        import check_seo  # noqa: E402
+        self.assertTrue((self.out / "paid" / "index.html").is_file())
+        self.assertFalse((self.out / "paid" / "paid").exists())
+        count, violations = check_seo.audit(self.out, "https://rpcvitals.com")
+        self.assertGreater(count, 40)
+        non_bench_slug_errs = [v for v in violations if not (v.check == "SEO-08" and v.path.startswith("benchmarks/"))]
+        self.assertEqual(non_bench_slug_errs, [], f"SEO violations with Paid active: {non_bench_slug_errs[:5]}")
+        for rel in ("index.html", "paid/index.html"):
+            gz = len(gzip.compress((self.out / rel).read_bytes(), 9))
+            self.assertLessEqual(gz, check_seo.MAX_GZIP_BYTES, f"{rel} gzip {gz} > {check_seo.MAX_GZIP_BYTES}")
+        paid_citable = json.loads((api / "paid" / "citable.json").read_text(encoding="utf-8"))
+        self.assertEqual(paid_citable["tier"], "paid")
+        self.assertEqual({s["evidence_scope"] for s in paid_citable["stats"]}, {"paid_production_telemetry"})
+        raw_pc = json.dumps(paid_citable)
+        self.assertNotIn("Keyless Public Web3 RPC", raw_pc)
+        self.assertNotIn("keyless_public_telemetry", raw_pc)
+        self.assertNotIn("benchmarked_keyless_providers", raw_pc)
 
     def test_without_evidence_lines_are_labelled_reconstruction(self) -> None:
         site_gen.build_site(self.snap, self.out, self.cfg)

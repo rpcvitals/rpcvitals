@@ -112,15 +112,18 @@ class TestRenderHtml(unittest.TestCase):
         self.assertEqual(rh.heat_class(80.5), "cell-red")
 
     def test_index_contract(self) -> None:
+        import render_seo_pages as seo  # noqa: E402
         paid = build_lb()
         paid["tier"] = "paid"
         full = rh.render_index_html(self.lb, paid_lb=paid)
         pub, paid_div = full.split('id="tier-paid"', 1)[0], full.split('id="tier-paid"', 1)[1]
-        # Pareto (latency x list price) is drawn only in the Paid view; the Public view carries the note instead.
+        # Public home keeps #tier-paid compact (linking to dedicated /paid/) so / stays under 28 KiB gzip.
         _non_pareto_svgs_only(self, pub)
         self.assertIn("pareto-public-note", pub)
+        self.assertIn("href='/paid/'", paid_div)
+        paid_page = seo.render_paid_index_html(paid)
         for needle in ("<svg", 'data-pareto="front"', "pareto-front-line"):
-            self.assertIn(needle, paid_div, needle)
+            self.assertIn(needle, paid_page, needle)
         out = rh.render_index_html(self.lb)
         for needle in ("real-workload", "Deep Archive Success",
                        "Multi-Chain Coverage Matrix", "application/ld+json", "ItemList", "data-cmd=",
@@ -203,6 +206,7 @@ class TestRenderHtml(unittest.TestCase):
         self.assertNotIn("Paid Tier is a strictly separate view", out)
 
     def test_index_empty_workload_state(self) -> None:
+        import render_seo_pages as seo  # noqa: E402
         lb = build_lb()
         del lb["real_workload"]
         paid = build_lb()
@@ -211,10 +215,10 @@ class TestRenderHtml(unittest.TestCase):
             r["cost_usd_per_1m_cu"] = None
         out = rh.render_index_html(lb, paid_lb=paid)
         self.assertIn("No Real-Workload samples in this snapshot yet", out.split('id="tier-paid"', 1)[0])
-        paid_div = out.split('id="tier-paid"', 1)[1]
+        paid_page = seo.render_paid_index_html(paid)
         # No verified price: every provider is labelled unpriced, none is placed on the frontier.
-        self.assertEqual(paid_div.count('data-pareto="unpriced"'), len(paid["providers"]))
-        self.assertNotIn('data-pareto="front"', paid_div)
+        self.assertEqual(paid_page.count('data-pareto="unpriced"'), len(paid["providers"]))
+        self.assertNotIn('data-pareto="front"', paid_page)
 
     def test_pareto_front_and_svg(self) -> None:
         pts = [{"name": "a", "x": 10.0, "y": 12.0}, {"name": "b", "x": 20.0, "y": 4.0},

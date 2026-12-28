@@ -90,6 +90,52 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             rid, recs, err = invoker.invoke_one("eu-fra", "https://lambda.example/", "tok")
         self.assertEqual((rid, recs, err), ("eu-fra", None, "response_too_large"))
 
+    def test_lambda_stdlib_bench_partial_failure_is_not_ok(self) -> None:
+        seq = iter([
+            (True, "0x1", None, 12.0),   # warmup
+            (True, "0x1", None, 20.0),   # warm 1
+            (False, None, "http_503", 5.0),
+            (False, None, "http_503", 5.0),
+        ])
+        res = lp._stdlib_bench("https://rpc.example/", '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                               3, rpc_fn=lambda *_a: next(seq))
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["polluted"])
+        self.assertEqual((res["attempted_count"], res["success_count"], res["failure_count"]), (3, 1, 2))
+        self.assertEqual(res["transport"], "http_pool")
+
+    def test_wave2_leaderboard_request_p95_single_race_and_no_call_price_backfill_sub(self) -> None:
+        cfg = leaderboard.load_config()
+        snap = {
+            "kind": "aggregate_snapshot", "tier": "public", "timestamp_utc": "2026-12-27T22:00:00Z",
+            "competitor_8hub_post_p50_ms": {
+                "Frankfurt": {"BlockVectra": 20.0, "PublicNode": 18.0},
+                "Sydney": {"BlockVectra": 360.0, "PublicNode": 180.0},
+            },
+            "reliability_24h": {
+                "BlockVectra": {"samples": 10, "success_rate": 1.0, "error_rate": 0.0, "p50_ms": 25.0,
+                                "p95_ms": 45.0, "region_p95_ms": {"eu-fra": 30.0}, "tail_source": "request_samples"},
+                "PublicNode": {"samples": 10, "success_rate": 1.0, "error_rate": 0.0, "p50_ms": 20.0,
+                               "p95_ms": 40.0, "region_p95_ms": {"eu-fra": 28.0}, "tail_source": "request_samples"},
+            },
+            "method_reliability": {"BlockVectra": {"eth_blockNumber": 1.0, "eth_call": 0.0}},
+            "freshness_race_eu": {"eth_mainnet_samples": [
+                {"block": 100, "region_id": "eu-fra", "deltas_ms": {"BlockVectra": 10.0, "PublicNode": 0.0}},
+                # Single-provider block for dRPC must never grant freshness score/coverage.
+                {"block": 101, "region_id": "eu-fra", "deltas_ms": {"dRPC": 0.0}},
+            ]},
+        }
+        lb = leaderboard.compute_leaderboard(snap, cfg=cfg)
+        by_p = {r["provider"]: r for r in lb["providers"]}
+        # BlockVectra total_data_freshness_ms = 10.0 + same-region request P95 (30.0) = 40.0, NOT 10 + 360 (Sydney P50).
+        self.assertEqual(by_p["BlockVectra"]["request_p95_ms"], 45.0)
+        self.assertEqual(by_p["BlockVectra"]["cross_hub_p50_p95_ms"], 360.0)
+        self.assertEqual(by_p["BlockVectra"]["total_data_freshness_ms"], 40.0)
+        # Missing backfill cost must NOT fall back to usd_per_1m_getlogs ($3.00).
+        self.assertIsNone(by_p["BlockVectra"]["backfill_1m_usd"])
+        # Single-provider freshness block for dRPC must not produce a freshness score.
+        self.assertIsNone(by_p["dRPC"]["scores"]["freshness"])
+
     def test_invoker_skips_when_unconfigured_and_isolates_region_failures(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             sink = pathlib.Path(td)

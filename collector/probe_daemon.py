@@ -265,6 +265,10 @@ class ProbeContext:
         self.archive_probe, self.getlogs_filter = workload_plan(wl)
         self.getlogs_ladder = getlogs_ladder(wl)
         self.getlogs_end_block = int(self.getlogs_filter["toBlock"], 16)  # spec["end_block_hex"] (or fallback)
+        raw_exp = (((wl.get("getlogs_backfill") or {}).get("chains") or {}).get("eth") or {}).get("expected_log_counts")
+        self.getlogs_expected_counts: dict[int, int] = (
+            {int(k): int(v) for k, v in raw_exp.items()} if isinstance(raw_exp, dict) else {}
+        )
 
     def base(self, kind: str, tier: str | None, ts: float) -> dict[str, Any]:
         rec: dict[str, Any] = {
@@ -301,6 +305,13 @@ def probe_latency(
             "samples": int(warm.get("count") or 0), "http_codes": res.get("http_codes") or {},
             "error": _scrub_error(res.get("jsonrpc_error") or res.get("error"), [url]),
         })
+        attempted = res.get("attempted_count") if res.get("attempted_count") is not None else res.get("total_count")
+        if attempted is not None:
+            rec["attempted_count"] = int(attempted)
+        if res.get("success_count") is not None:
+            rec["success_count"] = int(res["success_count"])
+        if res.get("transport"):
+            rec["transport"] = str(res["transport"])
         rec["record_id"] = make_record_id("latency", rec["ts_utc"], ctx.region_id, tier, name, chain, m_name)
         return rec
 
@@ -323,17 +334,20 @@ def probe_freshness(
         return []
     try:
         race = race_fn(providers, duration_secs)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] freshness race failed ({type(exc).__name__})", file=sys.stderr)
         return []
+    expected = [name for name, _ in providers]
     out: list[dict[str, Any]] = []
     for blk in race.get("blocks") or []:
         ranks = blk.get("rankings") or []
-        if not ranks:
+        if len(ranks) < 2:
             continue
         rec = ctx.base("freshness", tier, ts)
         rec.update({
             "chain": "eth", "block": int(blk.get("block") or 0), "slot_timestamp": blk.get("slot_timestamp"),
             "leader": ranks[0].get("provider"),
+            "expected_providers": expected,
             "deltas_ms": {str(r.get("provider")): r.get("delta_ms") for r in ranks},
         })
         rec["record_id"] = make_record_id("freshness", ctx.region_id, tier, "eth", rec["block"])
@@ -367,14 +381,22 @@ def probe_workload(
         if ok and arc["expected"] is not None and str(res).lower() != str(arc["expected"]).lower():
             ok, err = False, "archive_result_mismatch"  # wrong historical state is not archive support
         _emit("deep_archive", ok, err, ms, None, oldest_block=arc.get("block_int") if ok else None)
-        # Span ladder, largest first: a 1000-block success costs exactly one request; else step down until one fits.
+        # Span ladder, largest first: validate result shape + expected log count via workload_probe SSOT.
+        import workload_probe as wp  # noqa: E402
         end = ctx.getlogs_end_block
+        last_err: str | None = None
+        last_ms = 0.0
         for span in ctx.getlogs_ladder:
             flt = {**ctx.getlogs_filter, "fromBlock": hex(max(0, end - span + 1)), "toBlock": hex(end)}
-            ok, _res, err, ms = _safe_rpc(rpc_fn, url, "eth_getLogs", [flt])
+            ok, res, err, ms = _safe_rpc(rpc_fn, url, "eth_getLogs", [flt])
+            last_ms = ms
             if ok:
-                return _emit("getlogs_1000", True, None, ms, span)
-        return _emit("getlogs_1000", False, err, ms, None)
+                valid, bad_reason = wp.validate_getlogs_result(res, span, ctx.getlogs_expected_counts)
+                if valid:
+                    return _emit("getlogs_1000", True, None, ms, span)
+                return _emit("getlogs_1000", False, bad_reason, ms, None)
+            last_err = "collector_response_too_large" if err == "response_too_large" else err
+        return _emit("getlogs_1000", False, last_err, last_ms, None)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(12, len(providers)))) as pool:
         return [rec for recs in pool.map(_one, providers) for rec in recs]

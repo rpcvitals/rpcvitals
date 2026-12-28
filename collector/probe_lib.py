@@ -560,9 +560,12 @@ def run_curl_h2_bench(
         "jsonrpc_error": max(errors.items(), key=lambda kv: (kv[1], kv[0]))[0] if errors else None,
         "error_breakdown": dict(sorted(errors.items())),
         "http_codes": codes,
+        "attempted_count": total_reqs,
         "success_count": success,
+        "failure_count": total_reqs - success,
         "total_count": total_reqs,
         "success_rate": round(success / total_reqs, 4),
+        "transport": "curl_h2",
         "bytes_p50": int(statistics.median(sizes)) if sizes else 0,
         "cold_tls_ms": cold_tls,
         "cold_total_ms": cold_tot,
@@ -574,17 +577,19 @@ def compute_freshness_rankings(
     seen_blocks: dict[int, dict[str, tuple[float, ...]]],
     init_max_block: int,
     slot_timestamps: dict[int, int] | None = None,
+    min_participants: int = 1,
 ) -> list[dict[str, Any]]:
     """Rank arrivals per new block. Entries are ``(order_ts, rtt_ms[, wall_ts])``: ``order_ts`` (a monotonic
     clock in the race engine) alone decides rank and ``delta_ms``, so an NTP step can never reorder providers;
-    the wall clock (``wall_ts``, else ``order_ts``) is only compared with the PoS slot timestamp."""
+    the wall clock (``wall_ts``, else ``order_ts``) is only compared with the PoS slot timestamp.
+    Blocks observed by fewer than ``min_participants`` providers are skipped (single-provider reports cannot win)."""
     slot_timestamps = slot_timestamps or {}
     out: list[dict[str, Any]] = []
     for blk in sorted(seen_blocks.keys()):
         if blk <= init_max_block:
             continue
         entries = sorted(seen_blocks[blk].items(), key=lambda kv: kv[1][0])
-        if not entries:
+        if len(entries) < min_participants:
             continue
         first_ts = entries[0][1][0]
         slot_ts = slot_timestamps.get(blk)

@@ -231,6 +231,41 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
             doc = json.loads((self.out / rel).read_text(encoding="utf-8"))
             self.assertTrue(doc.get("stewardship_disclosure"), f"missing stewardship_disclosure in {rel}")
 
+    def test_paid_tier_full_site_build_passes_seo_and_28k_gzip_budget_with_7_providers(self) -> None:
+        cfg = leaderboard.load_config(CONFIG)
+        base = json.loads(BASELINE.read_text(encoding="utf-8"))
+        paid_provs = [p["name"] for p in cfg["providers"] if p.get("paid_env_var")][:7]
+        self.assertEqual(len(paid_provs), 7)
+        hubs = [r["city"] for r in cfg["probe_regions"]]
+        paid_snap = {
+            **base,
+            "kind": "aggregate_snapshot", "tier": "paid",
+            "competitor_8hub_post_p50_ms": {c: {p: 12.0 + i for i, p in enumerate(paid_provs)} for c in hubs},
+            "reliability_24h": {p: {"samples": 50, "success_rate": 0.999, "error_rate": 0.001, "p50_ms": 14.0 + i,
+                                    "p95_ms": 22.0 + i, "p99_ms": 30.0 + i, "tail_source": "request_samples"}
+                                for i, p in enumerate(paid_provs)},
+            "freshness_race_eu": {"eth_mainnet_samples": [
+                {"block": 27000000 + b, "region_id": "eu-fra",
+                 "deltas_ms": {p: float(i * 5) for i, p in enumerate(paid_provs)}} for b in range(5)
+            ]},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            p_path = pathlib.Path(td) / "paid.json"
+            p_path.write_text(json.dumps(paid_snap), encoding="utf-8")
+            dist = pathlib.Path(td) / "dist"
+            build_site.build_site(BASELINE, dist, CONFIG, paid_input=p_path)
+            count, violations = check_seo.audit(dist, "https://rpcvitals.com")
+            self.assertGreater(count, 60)
+            self.assertEqual(violations, [], f"Paid full-site SEO violations: {violations[:5]}")
+            for page in dist.rglob("*.html"):
+                gz = len(gzip.compress(page.read_bytes(), 9))
+                self.assertLessEqual(gz, check_seo.MAX_GZIP_BYTES, f"{page.relative_to(dist)} gzip={gz}")
+            pc = json.loads((dist / "api" / "v1" / "paid" / "citable.json").read_text(encoding="utf-8"))
+            self.assertEqual(pc["tier"], "paid")
+            self.assertEqual({s["evidence_scope"] for s in pc["stats"]}, {"paid_production_telemetry"})
+            self.assertNotIn("Keyless Public Web3 RPC", json.dumps(pc))
+            self.assertNotIn("keyless_public_telemetry", json.dumps(pc))
+
 
 if __name__ == "__main__":
     unittest.main()
