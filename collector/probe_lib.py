@@ -238,27 +238,37 @@ def get_providers_for_chain(
     return out
 
 
-def validate_jsonrpc_payload(raw_body: str) -> tuple[bool, str | None]:
-    """Validate that an HTTP 200 JSON-RPC response actually succeeded (non-null result, no error)."""
+def _reject_json_constant(name: str) -> Any:
+    raise ValueError(f"non-finite JSON constant {name}")
+
+
+def parse_and_validate_jsonrpc(raw_body: str) -> tuple[bool, Any, str | None]:
+    """Single-pass JSON-RPC 2.0 parse & semantic validation (rejects NaN/Inf, error objects, null result)."""
     text = (raw_body or "").strip()
     if not text:
-        return False, "empty_body"
+        return False, None, "empty_body"
     try:
-        obj = json.loads(text)
+        obj = json.loads(text, parse_constant=_reject_json_constant)
     except Exception:
-        return False, "invalid_json"
+        return False, None, "invalid_json"
     if not isinstance(obj, dict):
-        return False, "non_object_json"
+        return False, None, "non_object_json"
     if "error" in obj and obj["error"] is not None:
         err = obj["error"]
         code = str(err.get("code")) if isinstance(err, dict) and not isinstance(err.get("code"), bool) else ""
         # The code is server-controlled: only a short integer survives into error kinds (no injection).
-        return False, f"jsonrpc_error:{code if _JSONRPC_CODE_RE.fullmatch(code) else 'unknown'}"
+        return False, None, f"jsonrpc_error:{code if _JSONRPC_CODE_RE.fullmatch(code) else 'unknown'}"
     if "result" not in obj:
-        return False, "missing_result"
+        return False, None, "missing_result"
     if obj["result"] is None:  # `"result": null` (unknown block, pruned state) is never a success
-        return False, "null_result"
-    return True, None
+        return False, None, "null_result"
+    return True, obj["result"], None
+
+
+def validate_jsonrpc_payload(raw_body: str) -> tuple[bool, str | None]:
+    """Validate that an HTTP 200 JSON-RPC response actually succeeded (non-null result, no error)."""
+    ok, _res, err = parse_and_validate_jsonrpc(raw_body)
+    return ok, err
 
 
 def utc_now_iso() -> str:

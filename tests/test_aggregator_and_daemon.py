@@ -185,6 +185,26 @@ class TestAggregatorEndToEnd(unittest.TestCase):
         self.assertEqual(stats["inserted"], 0)
         self.assertEqual(stats["duplicate"], stats["lines"])
 
+        # Same record_id with modified content MUST be classified as 'conflict' and never overwrite original row.
+        with tempfile.TemporaryDirectory() as td:
+            conn = store.connect(pathlib.Path(td) / "conflict.sqlite3")
+            try:
+                base_rec = {
+                    "record_id": "rec-conflict-001", "kind": "latency", "ts_epoch": self.now,
+                    "env": "rpcvitals-prod", "region_id": "eu-fra", "city": "Frankfurt", "continent": "EU",
+                    "tier": "public", "provider": PA, "chain": "eth", "method": "eth_blockNumber",
+                    "ok": True, "p50_ms": 20.0, "p95_ms": 30.0, "p99_ms": 40.0, "samples": 3,
+                }
+                self.assertEqual(store.ingest_record(conn, base_rec, now=self.now, env="rpcvitals-prod"), "inserted")
+                self.assertEqual(store.ingest_record(conn, base_rec, now=self.now, env="rpcvitals-prod"), "duplicate")
+                mutated = dict(base_rec, p50_ms=25.0)
+                self.assertEqual(store.ingest_record(conn, mutated, now=self.now, env="rpcvitals-prod"), "conflict")
+                row = conn.execute("SELECT COUNT(*), MIN(p50_ms) FROM latency_samples WHERE record_id = ?",
+                                   ("rec-conflict-001",)).fetchone()
+                self.assertEqual(tuple(row), (1, 20.0))
+            finally:
+                conn.close()
+
     def test_disk_guard_80_warn_95_hard_prune(self) -> None:
         guard = json.loads((self.out / "disk_guard.json").read_text(encoding="utf-8"))
         self.assertEqual((guard["status"], guard["env"]), ("ok", "rpcvitals-prod"))

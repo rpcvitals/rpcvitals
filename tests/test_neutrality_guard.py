@@ -164,7 +164,7 @@ _FAST_PATH_FRAGMENTS = [
     "10." + "0.0.1", "192." + "168.1.10", "self-hosted", "\u017felf_hosted",
     "Prox\u0130ed", "prox\u0131ed", "(PROXY)", '"node (self)"', "'(Self)'", "hide weakness", "delay until #1",
     "k" + "_abcdefghijklmnop", "\u212a_ABCDEFGHIJKLMNOP", "ghp_" + "a" * 22, "SK-" + "b" * 21,
-    FAKE_BEARER, FAKE_EMAIL, "a@example.com", "x@rpcvitals.com", 'onclick="copyCmd(\'x\')"',
+    FAKE_BEARER, FAKE_EMAIL, "a" + "@" + "example.com", "x" + "@" + "rpcvitals.com", "ops@rpcvitals.com", 'onclick="copyCmd(\'x\')"',
     "https://API.BLOCKVECTRA.com/v1", "docs-demo.quiknode.pro", "eth.drpc.org",
     "g.alchemy.com", "rpc.ankr.com", "mainnet.infura.io", "ethereum-rpc.publicnode.com", "mainnet.gateway.tenderly.co",
     "privileged-provider Δ", "Infrastructure Sponsorship is  transparently disclosed", "sponsorship",

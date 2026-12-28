@@ -94,7 +94,7 @@ def _verified_preset(pricing_doc: dict[str, Any] | None, preset_key: str) -> lis
         if not isinstance(r, dict) or not r.get("has_paid_tier", True) or not r.get("verified"):
             continue
         v = ai.num((r.get("preset_monthly_usd") or {}).get(preset_key))
-        if v is not None and v > 0:
+        if v is not None and v >= 0:
             out.append((v, r))
     out.sort(key=lambda x: (x[0], str(x[1].get("provider") or "")))
     return out

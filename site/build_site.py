@@ -316,7 +316,9 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
            "Expires: 2027-12-31T00:00:00Z\n")
     _write(root / "openapi.json", ag.render_openapi_json(lb))
     _write(root / "apis.json", ag.render_apis_json(lb))
-    docs = {"leaderboard.json": lb, "leaderboard.md": md, "workloads.json": workloads_doc(lb), "workloads.md": wl_md,
+    lb_out = ({k: v for k, v in lb.items() if k != "pricing_panorama"} | {"pricing_api_url": "/api/v1/pricing.json"}
+              if pricing_doc is not None else lb)
+    docs = {"leaderboard.json": lb_out, "leaderboard.md": md, "workloads.json": workloads_doc(lb), "workloads.md": wl_md,
             "probes.json": probes_doc(lb), "evidence/latest.jsonl": "".join(
                 json.dumps(ln, ensure_ascii=False, sort_keys=True) + "\n" for ln in evidence_lines(lb, evidence))}
     if pricing_doc is not None:

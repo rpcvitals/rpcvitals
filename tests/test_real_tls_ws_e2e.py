@@ -134,6 +134,62 @@ class TestRealTls13AndSlowHandshake(unittest.TestCase):
         if base_fds >= 0:
             self.assertLessEqual(_open_fd_count(), base_fds, "FD leak after TLS slow-handshake stop()")
 
+    def test_jsonrpc_http_session_https_slow_handshake_abort(self) -> None:
+        """JsonRpcHttpSession stalled in HTTPS TLS do_handshake() must abort in <= 0.5s with no leaks."""
+        base_threads = threading.active_count()
+        base_fds = _open_fd_count()
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+
+        client_hello_seen = threading.Event()
+        release = threading.Event()
+
+        def _stall_tls_server() -> None:
+            conn = None
+            try:
+                conn, _ = listener.accept()
+                conn.settimeout(3.0)
+                first = conn.recv(5)
+                if first and first[0] == 0x16:
+                    client_hello_seen.set()
+                release.wait(10.0)
+            except OSError:
+                pass
+            finally:
+                with contextlib.suppress(OSError):
+                    if conn is not None:
+                        conn.close()
+                with contextlib.suppress(OSError):
+                    listener.close()
+
+        srv_thread = threading.Thread(target=_stall_tls_server, daemon=True)
+        srv_thread.start()
+        session = fe.JsonRpcHttpSession(f"https://127.0.0.1:{port}/", timeout=10.0)
+        result: dict[str, object] = {}
+        worker = threading.Thread(target=lambda: result.update(out=session.call(fe.BLOCK_NUMBER_BODY)), daemon=True)
+        try:
+            worker.start()
+            self.assertTrue(client_hello_seen.wait(3.0), "JsonRpcHttpSession never sent TLS ClientHello")
+            t0 = time.monotonic()
+            session.abort()
+            worker.join(timeout=1.0)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(worker.is_alive(), "JsonRpcHttpSession did not abort stalled HTTPS handshake")
+            self.assertLess(elapsed, 0.5, f"HTTPS handshake abort took {elapsed:.3f}s, expected < 0.5s")
+            self.assertIsNone(result["out"][0])
+        finally:
+            release.set()
+            session.close()
+            srv_thread.join(timeout=2.0)
+
+        self.assertEqual(threading.active_count(), base_threads, "thread leak after HTTPS slow-handshake abort()")
+        if base_fds >= 0:
+            self.assertLessEqual(_open_fd_count(), base_fds, "FD leak after HTTPS slow-handshake abort()")
+
     def test_real_tls12_only_server_rejected_by_tls13_context(self) -> None:
         """A real local TLS 1.2-only server must be strictly rejected by tls13_context(),
         JsonRpcPool (returning tls_policy), and WssNewHeadsClient with zero leaks."""

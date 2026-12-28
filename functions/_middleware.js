@@ -10,7 +10,17 @@ const DISCOVERY_LINK =
 
 const AGENT_DISCOVERY_PATH = /^\/(llms(-full)?\.txt|\.well-known\/(mcp|agent)\.json|openapi\.json|api\/citable\.json|api\/stat\/[a-z0-9-]{1,64}\.json)$/i;
 const COMPARE_ROUTE = /^\/compare\/([a-z0-9-]{1,80})\/?$/i;
+const PAID_COMPARE_ROUTE = /^\/paid\/compare\/([a-z0-9-]{1,80})\/?$/i;
 const BENCHMARK_ROUTE = /^\/benchmarks\/([a-z0-9-]{1,64})\/?$/i;
+
+function appendVary(headers, token) {
+  const cur = headers.get("vary") || "";
+  const parts = cur.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!parts.some((p) => p.toLowerCase() === token.toLowerCase())) {
+    parts.push(token);
+  }
+  headers.set("vary", parts.join(", "));
+}
 
 function acceptQ(accept, mime) {
   if (!accept) return 0;
@@ -50,6 +60,9 @@ export function markdownAssetForPath(pathname) {
   if (pathname === "/providers" || pathname === "/providers/") return "/api/v1/leaderboard.md";
   if (pathname === "/chains" || pathname === "/chains/") return "/api/v1/workloads.md";
   if (pathname === "/status" || pathname === "/status/" || pathname === "/methodology" || pathname === "/methodology/") return "/llms.txt";
+  if (pathname === "/paid" || pathname === "/paid/") return "/api/v1/paid/leaderboard.md";
+  const pcmp = PAID_COMPARE_ROUTE.exec(pathname);
+  if (pcmp) return `/api/v1/paid/compare/${pcmp[1].toLowerCase()}.md`;
   const cmp = COMPARE_ROUTE.exec(pathname);
   if (cmp) return `/api/v1/compare/${cmp[1].toLowerCase()}.md`;
   const bm = BENCHMARK_ROUTE.exec(pathname);
@@ -85,19 +98,23 @@ export async function onRequest(context) {
   const isPreview = host !== canonical && host !== "localhost" && host !== "127.0.0.1";
 
   const mdPath = markdownAssetForPath(url.pathname);
-  if (wantsMarkdown(request, url) && mdPath && env?.ASSETS?.fetch) {
-    const assetRes = await env.ASSETS.fetch(new Request(new URL(mdPath, url.origin), { method: request.method }));
-    if (assetRes.ok) {
-      const out = new Response(assetRes.body, assetRes);
-      out.headers.set("content-type", "text/markdown; charset=utf-8");
-      out.headers.set("cloudflare-cdn-cache-control", "no-store");
-      out.headers.set("vary", "Accept");
-      out.headers.set("x-markdown-source", mdPath);
-      out.headers.set("x-content-type-options", "nosniff");
-      out.headers.set("link", DISCOVERY_LINK);
-      if (isPreview) out.headers.set("x-robots-tag", "noindex, nofollow");
-      recordAgentFetch(context, url.pathname, "markdown_negotiation");
-      return out;
+  if (mdPath && wantsMarkdown(request, url) && env?.ASSETS?.fetch) {
+    try {
+      const assetRes = await env.ASSETS.fetch(new Request(new URL(mdPath, url.origin), { method: request.method }));
+      if (assetRes && assetRes.ok) {
+        const out = new Response(assetRes.body, assetRes);
+        out.headers.set("content-type", "text/markdown; charset=utf-8");
+        out.headers.set("cloudflare-cdn-cache-control", "no-store");
+        appendVary(out.headers, "Accept");
+        out.headers.set("x-markdown-source", mdPath);
+        out.headers.set("x-content-type-options", "nosniff");
+        out.headers.set("link", DISCOVERY_LINK);
+        if (isPreview) out.headers.set("x-robots-tag", "noindex, nofollow");
+        recordAgentFetch(context, url.pathname, "markdown_negotiation");
+        return out;
+      }
+    } catch {
+      // Fall back to standard HTML response if static Markdown fetch fails.
     }
   }
 
@@ -107,7 +124,7 @@ export async function onRequest(context) {
   const out = new Response(response.body, response);
   if (mdPath) {
     out.headers.set("cloudflare-cdn-cache-control", "no-store");
-    out.headers.set("vary", "Accept");
+    appendVary(out.headers, "Accept");
   }
   if (isPreview) out.headers.set("x-robots-tag", "noindex, nofollow");
   return out;

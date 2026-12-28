@@ -107,9 +107,14 @@ class Canvas:
 
     def to_png(self) -> bytes:
         stride, mv = self.w * 3, memoryview(self.buf)
-        raw = b"\x00" + b"\x00".join(mv[i:i + stride] for i in range(0, len(self.buf), stride))
+        comp = zlib.compressobj(6)
+        parts: list[bytes] = []
+        for i in range(0, len(self.buf), stride):
+            parts.append(comp.compress(b"\x00"))
+            parts.append(comp.compress(mv[i:i + stride]))
+        parts.append(comp.flush())
         ihdr = struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0)
-        return PNG_SIG + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw, 6)) + _chunk(b"IEND", b"")
+        return PNG_SIG + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", b"".join(parts)) + _chunk(b"IEND", b"")
 
 
 def _chunk(kind: bytes, data: bytes) -> bytes:

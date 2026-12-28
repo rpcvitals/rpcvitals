@@ -498,10 +498,15 @@ class TestSanitizer(unittest.TestCase):
         self.assertEqual(san.sanitize_url(url), "https://" + R + "@host.node.invalid/x")
 
     def test_personal_email_redacted_neutral_kept(self) -> None:
-        personal = "alice" + "@" + "personal-mail.invalid"
-        self.assertEqual(san.sanitize_text("contact " + personal + "."), "contact " + R + ".")
-        self.assertTrue(san.contains_secret(personal))
-        for keep in ("ops@rpcvitals.com", "submit@rpcvitals.com", "dev" + "@" + "example.com"):
+        for redact_me in (
+            "alice" + "@" + "personal-mail.invalid",
+            "x" + "@" + "rpcvitals.com",
+            "dev" + "@" + "example.com",
+            "user" + "@" + "sub.rpcvitals.com",
+        ):
+            self.assertEqual(san.sanitize_text("contact " + redact_me + "."), "contact " + R + ".")
+            self.assertTrue(san.contains_secret(redact_me), redact_me)
+        for keep in ("ops@rpcvitals.com", "submit@rpcvitals.com"):
             self.assertEqual(san.sanitize_text("mail " + keep), "mail " + keep)
 
     def test_benign_text_untouched(self) -> None:

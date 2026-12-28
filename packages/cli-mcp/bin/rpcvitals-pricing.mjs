@@ -12,23 +12,77 @@ const logScore = (v, lo, hi) => {
   return x === null || x <= 0 ? 50 : Math.max(0, Math.min(100, (1 - (Math.log(Math.max(lo, Math.min(hi, x))) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))) * 100));
 };
 
+const DEC_ZERO = [0n, 0];
+const DEC_MILLION = [1000000n, 0];
+function toDec(v) {
+  if (typeof v === "boolean" || v === null || v === undefined) return null;
+  let s;
+  if (typeof v === "number") {
+    if (!Number.isFinite(v) || v < 0) return null;
+    s = String(v);
+  } else if (typeof v === "string") {
+    s = v.trim();
+    if (!s || s.startsWith("-")) return null;
+  } else {
+    return null;
+  }
+  const m = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) return null;
+  const digits = m[1] + (m[2] || "");
+  const exp = (m[3] ? parseInt(m[3], 10) : 0) - (m[2] ? m[2].length : 0);
+  if (exp >= 0) return [BigInt(digits) * (10n ** BigInt(exp)), 0];
+  return [BigInt(digits), -exp];
+}
+function decAdd(a, b) {
+  const s = Math.max(a[1], b[1]);
+  return [a[0] * (10n ** BigInt(s - a[1])) + b[0] * (10n ** BigInt(s - b[1])), s];
+}
+function decSubPos(a, b) {
+  const s = Math.max(a[1], b[1]);
+  const d = a[0] * (10n ** BigInt(s - a[1])) - b[0] * (10n ** BigInt(s - b[1]));
+  return d > 0n ? [d, s] : DEC_ZERO;
+}
+function decMul(a, b) { return [a[0] * b[0], a[1] + b[1]]; }
+function decMax(a, b) {
+  const s = Math.max(a[1], b[1]);
+  return a[0] * (10n ** BigInt(s - a[1])) >= b[0] * (10n ** BigInt(s - b[1])) ? a : b;
+}
+function decCentsHalfUp(d) {
+  let n = d[0], s = d[1];
+  if (s <= 2) return Number(n * (10n ** BigInt(2 - s))) / 100;
+  const div = 10n ** BigInt(s - 2);
+  const q = n / div, r = n % div;
+  const cents = r * 2n >= div ? q + 1n : q;
+  return Number(cents) / 100;
+}
+
 export function computeScenarioBill(row, monthlyReqsM, mixWeights = DEFAULT_MIX) {
   if (!isObj(row) || row.has_paid_tier === false) return null;
-  const usd = num(row.usd_per_1m_cu);
-  const reqs = num(monthlyReqsM);
-  if (usd === null || reqs === null || reqs < 0) return null;
-  let unitsPerReq = 0;
+  const usd = toDec(row.usd_per_1m_cu);
+  const reqs = toDec(monthlyReqsM);
+  if (usd === null || reqs === null) return null;
+  const freeUnits = row.free_included_units == null ? DEC_ZERO : toDec(row.free_included_units);
+  const baseFee = row.entry_base_usd_mo == null ? DEC_ZERO : toDec(row.entry_base_usd_mo);
+  if (freeUnits === null || baseFee === null) return null;
+  let unitsPerReq = DEC_ZERO;
   for (const [m, wRaw] of Object.entries(mixWeights || DEFAULT_MIX)) {
-    const w = num(wRaw);
-    if (!w) continue;
-    const u = num(row[MIX_FIELDS[m]]);
+    const w = toDec(wRaw);
+    if (w === null) return null;
+    if (w[0] === 0n) continue;
+    const field = MIX_FIELDS[m];
+    if (!field) return null;
+    let u = toDec(row[field]);
+    if (u === null && m === "archive_read") {
+      const ec = toDec(row.eth_call_cu);
+      const mult = row.archive_cu_multiplier == null ? [1n, 0] : toDec(row.archive_cu_multiplier);
+      u = ec !== null && mult !== null ? decMul(ec, mult) : null;
+    }
     if (u === null) return null;
-    unitsPerReq += w * u;
+    unitsPerReq = decAdd(unitsPerReq, decMul(w, u));
   }
-  const freeUnits = num(row.free_included_units) ?? 0;
-  const baseFee = num(row.entry_base_usd_mo) ?? 0;
-  const billable = Math.max(0, reqs * 1e6 * unitsPerReq - freeUnits);
-  return Math.round(Math.max(baseFee, (billable / 1e6) * usd) * 100) / 100;
+  const billable = decSubPos(decMul(decMul(reqs, DEC_MILLION), unitsPerReq), freeUnits);
+  const overage = [decMul(billable, usd)[0], decMul(billable, usd)[1] + 6];
+  return decCentsHalfUp(decMax(baseFee, overage));
 }
 
 function resolveProfile(doc, profile, monthlyRequestsM) {

@@ -180,11 +180,10 @@ def _rpc_post(url: str, method: str, params: list[Any], timeout: float = 20.0) -
         return False, None, f"transport:{err_kind or 'unknown'}", rtt
     if not 200 <= status < 300:
         return False, None, f"http_{status}", rtt
-    ok, err = lib.validate_jsonrpc_payload(raw)
+    ok, result, err = lib.parse_and_validate_jsonrpc(raw)
     if not ok:
         return False, None, err, rtt
-    result = json.loads(raw).get("result")
-    return (True, result, None, rtt) if result is not None else (False, None, "null_result", rtt)
+    return True, result, None, rtt
 
 
 def _safe_rpc(rpc_fn: RpcFn, url: str, method: str, params: list[Any]) -> RpcResult:

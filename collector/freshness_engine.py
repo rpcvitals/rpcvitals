@@ -118,6 +118,59 @@ def ws_accept_key(key: str) -> str:
 class WsProtocolError(Exception):
     """Handshake / subscription / framing failure; ``str(exc)`` is a short non-sensitive kind."""
 
+def _connect_cancellable_socket(
+    host: str,
+    port: int,
+    secure: bool,
+    timeout: float,
+    set_sock: Callable[[socket.socket | None], None],
+    is_stopped: Callable[[], bool],
+) -> socket.socket:
+    """Connect TCP (+ TLS 1.3 when ``secure``) while exposing the live socket before blocking syscalls
+    so ``abort()`` / ``stop()`` wakes a stalled connect or TLS handshake immediately."""
+    infos = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    sock: socket.socket | None = None
+    last_err: OSError | None = None
+    for af, stype, proto, _, sa in infos:
+        if is_stopped():
+            raise ConnectionAbortedError("stopped")
+        raw = socket.socket(af, stype, proto)
+        raw.settimeout(timeout)
+        set_sock(raw)
+        if is_stopped():
+            set_sock(None)
+            with contextlib.suppress(OSError):
+                raw.close()
+            raise ConnectionAbortedError("stopped")
+        try:
+            raw.connect(sa)
+            sock = raw
+            break
+        except OSError as exc:
+            last_err = exc
+            set_sock(None)
+            with contextlib.suppress(OSError):
+                raw.close()
+            if is_stopped():
+                raise ConnectionAbortedError("stopped") from exc
+    if sock is None:
+        raise last_err or OSError("connect_failed")
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    if secure:
+        tls_sock = tls13_context().wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+        tls_sock.settimeout(timeout)
+        set_sock(tls_sock)
+        if is_stopped():
+            set_sock(None)
+            with contextlib.suppress(OSError):
+                tls_sock.close()
+            raise ConnectionAbortedError("stopped")
+        tls_sock.do_handshake()
+        sock = tls_sock
+    return sock
+
+
 class JsonRpcHttpSession:
     """One persistent HTTP/1.1 keep-alive connection; transparently reconnects after failures."""
 
@@ -128,8 +181,13 @@ class JsonRpcHttpSession:
                         "Connection": "keep-alive", "User-Agent": probe_lib.USER_AGENT}
         self.conn: http.client.HTTPConnection | None = None
         # The raw socket is tracked separately: on ``Connection: close`` http.client detaches ``conn.sock`` before
-        # the body is read, and ``abort()`` must still be able to wake a thread blocked in that read.
+        # the body is read, and ``abort()`` must still be able to wake a thread blocked in connect/TLS/read.
         self._sock: socket.socket | None = None
+        self._sock_lock = threading.Lock()
+
+    def _set_sock(self, sock: socket.socket | None) -> None:
+        with self._sock_lock:
+            self._sock = sock
 
     def call(self, body: bytes) -> tuple[Any, str | None, float]:
         """POST one JSON-RPC body -> ``(result, error_kind, rtt_ms)``; NR-07 semantic check enforced."""
@@ -144,9 +202,12 @@ class JsonRpcHttpSession:
                 elif self.conn is None:
                     self.conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
                 if self.conn.sock is None:
-                    self.conn.connect()
-                self._sock = self.conn.sock
-                if self.aborted:  # abort() raced the connect: it could not see this socket yet
+                    self.conn.sock = _connect_cancellable_socket(
+                        self.host, self.port, self.secure, self.timeout, self._set_sock, lambda: self.aborted
+                    )
+                else:
+                    self._set_sock(self.conn.sock)
+                if self.aborted:  # abort() raced the connect
                     raise ConnectionAbortedError("aborted")
                 self.conn.request("POST", self.path, body=body, headers=self.headers)
                 resp = self.conn.getresponse()
@@ -165,22 +226,25 @@ class JsonRpcHttpSession:
             if status != 200:
                 return None, f"http_{status}", rtt_ms
             text = raw.decode("utf-8", "replace")
-            ok, err = probe_lib.validate_jsonrpc_payload(text)
-            return (json.loads(text)["result"], None, rtt_ms) if ok else (None, err, rtt_ms)
+            ok, result, err = probe_lib.parse_and_validate_jsonrpc(text)
+            return (result, None, rtt_ms) if ok else (None, err, rtt_ms)
         raise AssertionError("unreachable: attempt 1 always returns")
 
     def abort(self) -> None:
         """Unblock an in-flight request from another thread at the race deadline: ``shutdown`` wakes any
-        ``recv()`` / ``getresponse()`` / body read immediately, ``close`` releases the descriptor."""
+        ``connect()`` / ``do_handshake()`` / ``recv()`` / ``getresponse()`` immediately."""
         self.aborted = True
-        for sock in {id(s): s for s in (self._sock, getattr(self.conn, "sock", None)) if s is not None}.values():
+        with self._sock_lock:
+            socks = [s for s in (self._sock, getattr(self.conn, "sock", None)) if s is not None]
+        for sock in {id(s): s for s in socks}.values():
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
             with contextlib.suppress(OSError):
                 sock.close()
 
     def close(self) -> None:
-        conn, self.conn, self._sock = self.conn, None, None
+        with self._sock_lock:
+            conn, self.conn, self._sock = self.conn, None, None
         if conn is not None:
             conn.close()
 

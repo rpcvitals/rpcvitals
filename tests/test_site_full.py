@@ -367,6 +367,11 @@ class TestRenderAi(unittest.TestCase):
         self.assertNotIn("Cache-Control", blocks["/*"].split("\n", 1)[1])
 
     def test_csp_hashes_match_rendered_inline_assets(self) -> None:
+        import base64, hashlib
+
+        def independent_sha256(content: str) -> str:
+            return "'sha256-" + base64.b64encode(hashlib.sha256(content.encode("utf-8")).digest()).decode("ascii") + "'"
+
         hdr = ai.render_cf_headers()
         for page in (rh.render_index_html(self.lb), rh.render_status_html(self.lb),
                      rh.render_compare_html(self.lb, self.lb["providers"][0], self.lb["providers"][1])):
@@ -374,13 +379,13 @@ class TestRenderAi(unittest.TestCase):
             styles = re.findall(r"<style>(.*?)</style>", page, re.DOTALL)
             self.assertEqual(len(scripts), 1)
             self.assertEqual(len(styles), 1)
-            self.assertIn(ai.csp_hash(scripts[0]), hdr)
-            self.assertIn(ai.csp_hash(styles[0]), hdr)
+            self.assertIn(independent_sha256(scripts[0]), hdr)
+            self.assertIn(independent_sha256(styles[0]), hdr)
             specs = re.findall(r'<script type="speculationrules">(.*?)</script>', page, re.DOTALL)
             self.assertEqual(len(specs), 1)
-            self.assertIn(ai.csp_hash(specs[0]), hdr)
+            self.assertIn(independent_sha256(specs[0]), hdr)
             for handler in set(re.findall(r'onclick="([^"]*)"', page)):
-                self.assertIn(ai.csp_hash(handler), hdr)
+                self.assertIn(independent_sha256(handler), hdr)
             self.assertNotIn(" style=", page)
 
     def test_cf_redirects(self) -> None:

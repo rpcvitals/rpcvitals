@@ -8,6 +8,7 @@ P50, rank, chain coverage) are joined from the same ``lb`` snapshot under identi
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
 import re
 from typing import Any
@@ -48,28 +49,74 @@ def _mul(a: float | None, b: float | None, digits: int = 4) -> float | None:
     return None if a is None or b is None else round(a * b, digits)
 
 
-def units_per_request(units: dict[str, float | None], mix: dict[str, Any]) -> float | None:
-    """Weighted billing units per request for ``mix``; ``None`` if any non-zero-weight method has no unit cost."""
-    total = 0.0
+_MILLION = Decimal("1000000")
+_CENT = Decimal("0.01")
+_ZERO = Decimal("0")
+
+
+def _dec(v: Any) -> Decimal | None:
+    """Exact non-negative finite Decimal parser (rejects bool, NaN, Inf, negative)."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, Decimal):
+        return v if v.is_finite() and v >= _ZERO else None
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        d = Decimal(str(v))
+        return d if d.is_finite() and d >= _ZERO else None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            d = Decimal(s)
+        except InvalidOperation:
+            return None
+        return d if d.is_finite() and d >= _ZERO else None
+    return None
+
+
+def _units_per_request_dec(units: dict[str, Any], mix: dict[str, Any]) -> Decimal | None:
+    """Exact weighted billing units per request for ``mix``; ``None`` on invalid weight or missing unit."""
+    total = _ZERO
     for method, weight in (mix or {}).items():
-        w = _num(weight)
-        if not w:
+        w = _dec(weight)
+        if w is None:
+            return None
+        if w == _ZERO:
             continue
-        u = units.get(MIX_UNIT_FIELDS.get(method, ""))
+        field = MIX_UNIT_FIELDS.get(method, "")
+        u = _dec(units.get(field)) if field else None
         if u is None:
             return None
         total += w * u
-    return round(total, 4)
+    return total
 
 
-def monthly_usd(usd_per_1m: float | None, units_per_req: float | None, monthly_reqs_m: float | None,
-                free_units: float | None, entry_base: float | None) -> float | None:
-    if usd_per_1m == 0.0:
-        return 0.0
-    if usd_per_1m is None or units_per_req is None or monthly_reqs_m is None:
+def units_per_request(units: dict[str, float | None], mix: dict[str, Any]) -> float | None:
+    """Weighted billing units per request for ``mix``; ``None`` if any non-zero-weight method has no unit cost."""
+    total = _units_per_request_dec(units, mix)
+    return None if total is None else round(float(total), 4)
+
+
+def monthly_usd(usd_per_1m: float | Decimal | None, units_per_req: float | Decimal | None,
+                monthly_reqs_m: float | Decimal | None, free_units: float | Decimal | None,
+                entry_base: float | Decimal | None) -> float | None:
+    """Exact decimal monthly bill rounded half-up to cents; identical across Python, browser JS and CLI."""
+    usd = _dec(usd_per_1m)
+    upr = _dec(units_per_req)
+    reqs = _dec(monthly_reqs_m)
+    if usd is None or upr is None or reqs is None:
         return None
-    billable = max(0.0, monthly_reqs_m * 1e6 * units_per_req - (free_units or 0.0))
-    return round(max(entry_base or 0.0, billable / 1e6 * usd_per_1m), 2)
+    free = _ZERO if free_units is None else _dec(free_units)
+    base = _ZERO if entry_base is None else _dec(entry_base)
+    if free is None or base is None:
+        return None
+    billable = max(_ZERO, reqs * _MILLION * upr - free)
+    overage = (billable * usd) / _MILLION
+    total = max(base, overage).quantize(_CENT, rounding=ROUND_HALF_UP)
+    return float(total)
 
 
 def _perf_index(lb: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -124,13 +171,21 @@ def compute_pricing_catalog(lb: dict[str, Any], cfg: dict[str, Any] | None = Non
         usd = _num(price.get("usd_per_1m_cu"))
         raw_paid = price.get("has_paid_tier")
         has_paid = bool(raw_paid) if isinstance(raw_paid, bool) else not (conf.get("paid_env_var") is None and usd == 0.0)
-        call, bn, logs = (_num(price.get(k)) for k in ("eth_call_cu", "block_number_cu", "getlogs_cu_per_call"))
+        mu = price.get("method_units") if isinstance(price.get("method_units"), dict) else {}
+        for top_k, mu_k in (("block_number_cu", "eth_blockNumber"), ("eth_call_cu", "eth_call"),
+                            ("getlogs_cu_per_call", "eth_getLogs")):
+            tv, mv = _num(price.get(top_k)), _num(mu.get(mu_k))
+            if tv is not None and mv is not None and tv != mv:
+                raise ValueError(f"pricing_catalog[{pk}]: {top_k}={tv} conflicts with method_units[{mu_k}]={mv}")
+        call = _num(mu.get("eth_call")) if _num(mu.get("eth_call")) is not None else _num(price.get("eth_call_cu"))
+        bn = _num(mu.get("eth_blockNumber")) if _num(mu.get("eth_blockNumber")) is not None else _num(price.get("block_number_cu"))
+        logs = _num(mu.get("eth_getLogs")) if _num(mu.get("eth_getLogs")) is not None else _num(price.get("getlogs_cu_per_call"))
         mult = _num(price.get("archive_cu_multiplier"))
         archive = _mul(call, 1.0 if mult is None else mult)
         units = {"eth_call_cu": call, "block_number_cu": bn, "getlogs_cu_per_call": logs, "archive_cu": archive}
         eff_units = units_per_request(units, mix)
         free_units, base = _num(price.get("free_included_units")), _num(price.get("entry_base_usd_mo"))
-        preset_bills = {key: (monthly_usd(usd, units_per_request(units, (p or {}).get("mix") or {}),
+        preset_bills = {key: (monthly_usd(usd, _units_per_request_dec(units, (p or {}).get("mix") or {}),
                                           _num((p or {}).get("monthly_reqs_m")), free_units, base) if has_paid else None)
                         for key, p in presets.items()}
         p_perf = perf.get(_key(name)) or perf.get(_key(conf.get("slug"))) or perf.get(_key(pk)) or {}

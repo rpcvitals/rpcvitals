@@ -61,7 +61,10 @@ class RPCVitalsClient:
         return data
 
     def get_leaderboard(self, tier: str = "public") -> dict[str, Any]:
-        path = "/api/v1/paid/leaderboard.json" if str(tier).lower() == "paid" else "/api/v1/leaderboard.json"
+        t = str(tier).strip().lower()
+        if t not in ("public", "paid"):
+            raise ValueError(f"tier must be 'public' or 'paid', got {tier!r}")
+        path = "/api/v1/paid/leaderboard.json" if t == "paid" else "/api/v1/leaderboard.json"
         return self._get_json(path)
 
     def get_pricing(self) -> dict[str, Any]:
@@ -113,17 +116,20 @@ class RPCVitalsClient:
                 "global_hub_p50_ms": row.get("global_hub_p50_ms"),
                 "total_data_freshness_ms": row.get("total_data_freshness_ms"),
             })
+        def _snum(val: Any) -> float:
+            return float("inf") if val is None else float(val)
+
         g = str(goal or "balanced").lower()
         if g == "cost":
             out.sort(key=lambda r: (not r["has_paid_tier"], r["effective_usd_per_1m_mix"] is None,
-                                    float(r["effective_usd_per_1m_mix"] or 1e9), r["provider"]))
+                                    _snum(r["effective_usd_per_1m_mix"]), r["provider"]))
         elif g == "latency":
-            out.sort(key=lambda r: (r["global_hub_p50_ms"] is None, float(r["global_hub_p50_ms"] or 1e9), r["provider"]))
+            out.sort(key=lambda r: (r["global_hub_p50_ms"] is None, _snum(r["global_hub_p50_ms"]), r["provider"]))
         elif g == "freshness":
             out.sort(key=lambda r: (r["total_data_freshness_ms"] is None,
-                                    float(r["total_data_freshness_ms"] or 1e9), r["provider"]))
+                                    _snum(r["total_data_freshness_ms"]), r["provider"]))
         else:
-            out.sort(key=lambda r: (r["overall_score"] is None, -float(r["overall_score"] or -1.0),
+            out.sort(key=lambda r: (r["overall_score"] is None, -float(r["overall_score"]) if r["overall_score"] is not None else 1.0,
                                     r["effective_usd_per_1m_mix"] is None,
-                                    float(r["effective_usd_per_1m_mix"] or 1e9), r["provider"]))
+                                    _snum(r["effective_usd_per_1m_mix"]), r["provider"]))
         return out[: max(1, int(limit))]

@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 REDACTED = "<REDACTED>"
 
-ALLOWED_EMAIL_DOMAINS = ("rpcvitals.com", "example.com")
+ALLOWED_EMAILS = frozenset({"ops@rpcvitals.com", "submit@rpcvitals.com"})
 
 SENSITIVE_KEY_NAMES = frozenset(
     {
@@ -106,11 +106,7 @@ def _encoded_param_repl(m: re.Match[str]) -> str:
 
 
 def _email_repl(m: re.Match[str]) -> str:
-    domain = m.group(1).lower()
-    for allowed in ALLOWED_EMAIL_DOMAINS:
-        if domain == allowed or domain.endswith("." + allowed):
-            return m.group(0)
-    return REDACTED
+    return m.group(0) if m.group(0).lower() in ALLOWED_EMAILS else REDACTED
 
 
 def sanitize_text(text: str) -> str:

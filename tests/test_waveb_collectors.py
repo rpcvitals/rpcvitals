@@ -118,6 +118,21 @@ class TestPayloadValidation(unittest.TestCase):
         self.assertEqual(lib.validate_jsonrpc_payload('{"jsonrpc":"2.0","id":1,"result":"0x0"}'), (True, None))
         self.assertEqual(lib.validate_jsonrpc_payload('{"jsonrpc":"2.0","id":1,"result":[]}'), (True, None))
 
+    def test_parse_and_validate_jsonrpc_rejects_nonstandard_constants(self) -> None:
+        for bad in (
+            '{"jsonrpc":"2.0","id":1,"result":NaN}',
+            '{"jsonrpc":"2.0","id":1,"result":Infinity}',
+            '{"jsonrpc":"2.0","id":1,"result":-Infinity}',
+        ):
+            ok, obj, err = lib.parse_and_validate_jsonrpc(bad)
+            self.assertIsNone(obj, bad)
+            self.assertFalse(ok, bad)
+            self.assertEqual(err, "invalid_json", bad)
+        ok, res, err = lib.parse_and_validate_jsonrpc('{"jsonrpc":"2.0","id":1,"result":"0x10"}')
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertEqual(res, "0x10")
+
     def test_large_json_parses_whole(self) -> None:
         text = json.dumps(_ok(_big_result()))
         self.assertGreater(len(text), 4096)
@@ -279,6 +294,32 @@ class TestSessionAbort(unittest.TestCase):
             session.close()
             lsock.close()
             server.join(timeout=2)
+
+    def test_connect_cancellable_socket_enables_tcp_nodelay(self) -> None:
+        lsock = socket.create_server(("127.0.0.1", 0))
+        port = lsock.getsockname()[1]
+        accepted: list[socket.socket] = []
+
+        def accept_one() -> None:
+            try:
+                c, _ = lsock.accept()
+                accepted.append(c)
+            except OSError:
+                pass
+
+        t = threading.Thread(target=accept_one, daemon=True)
+        t.start()
+        sock = None
+        try:
+            sock = fe._connect_cancellable_socket("127.0.0.1", port, False, 2.0, lambda _s: None, lambda: False)
+            self.assertTrue(bool(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)))
+        finally:
+            if sock is not None:
+                sock.close()
+            for c in accepted:
+                c.close()
+            lsock.close()
+            t.join(timeout=2)
 
 
 # --------------------------------------------------------------------------------------- workload probes
@@ -445,6 +486,209 @@ class TestSanitizerLeaks(unittest.TestCase):
         out = lib._scrub_curl_stderr("curl: (6) Could not resolve host for " + url + " (proxy-authorization=" + FAKE_KEY + ")", url)
         self.assertNotIn(FAKE_KEY, out)
         self.assertNotIn("rpc.h.test", out)
+
+
+class TestHttpPoolHardening(unittest.TestCase):
+    def test_max_active_per_host_bounds_concurrency(self) -> None:
+        lsock = socket.create_server(("127.0.0.1", 0))
+        port = lsock.getsockname()[1]
+        in_flight = 0
+        max_seen = 0
+        lock = threading.Lock()
+        stop = threading.Event()
+        lsock.settimeout(0.05)
+
+        def handle_conn(conn: socket.socket) -> None:
+            nonlocal in_flight, max_seen
+            with conn:
+                conn.settimeout(2.0)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                with lock:
+                    in_flight += 1
+                    if in_flight > max_seen:
+                        max_seen = in_flight
+                time.sleep(0.12)
+                with lock:
+                    in_flight -= 1
+                body = b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                    + body
+                )
+
+        def accept_loop() -> None:
+            while not stop.is_set():
+                try:
+                    c, _ = lsock.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=handle_conn, args=(c,), daemon=True).start()
+
+        srv_t = threading.Thread(target=accept_loop, daemon=True)
+        srv_t.start()
+        pool = http_pool.JsonRpcPool(max_active_per_host=2, max_active_total=2, max_idle_per_host=0)
+        results: list[tuple[int | None, str, str | None, bool, float]] = []
+        res_lock = threading.Lock()
+
+        def worker() -> None:
+            r = pool.post_json(f"http://127.0.0.1:{port}/", b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}', timeout=3.0)
+            with res_lock:
+                results.append(r)
+
+        threads = [threading.Thread(target=worker) for _ in range(5)]
+        try:
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+            self.assertEqual(len(results), 5)
+            self.assertTrue(all(r[0] == 200 for r in results), results)
+            self.assertLessEqual(max_seen, 2, f"active concurrency exceeded cap: {max_seen}")
+        finally:
+            stop.set()
+            pool.close_all()
+            lsock.close()
+            srv_t.join(timeout=2.0)
+
+    def test_absolute_deadline_enforced_across_slow_drip_chunks(self) -> None:
+        lsock = socket.create_server(("127.0.0.1", 0))
+        port = lsock.getsockname()[1]
+        release = threading.Event()
+
+        def serve() -> None:
+            conn, _ = lsock.accept()
+            with conn:
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                # Drip 10 bytes every 0.1s; each read is under timeout=0.35s, but total exceeds deadline.
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n")
+                for _ in range(20):
+                    if release.is_set():
+                        break
+                    try:
+                        conn.sendall(b"0123456789")
+                    except OSError:
+                        break
+                    time.sleep(0.1)
+
+        srv_t = threading.Thread(target=serve, daemon=True)
+        srv_t.start()
+        pool = http_pool.JsonRpcPool()
+        try:
+            t0 = time.monotonic()
+            status, _body, err, timed_out, _ms = pool.post_json(
+                f"http://127.0.0.1:{port}/",
+                b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                timeout=0.35,
+            )
+            elapsed = time.monotonic() - t0
+            self.assertIsNone(status)
+            self.assertTrue(timed_out, f"expected timed_out=True, got err={err}")
+            self.assertLess(elapsed, 1.0, f"slow drip escaped absolute deadline: {elapsed:.2f}s")
+        finally:
+            release.set()
+            pool.close_all()
+            lsock.close()
+            srv_t.join(timeout=2.0)
+
+    def test_truncated_content_length_rejected_not_200(self) -> None:
+        lsock = socket.create_server(("127.0.0.1", 0))
+        port = lsock.getsockname()[1]
+
+        def serve() -> None:
+            conn, _ = lsock.accept()
+            with conn:
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                # Advertise 100 bytes but close after 15 bytes.
+                conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"jsonrpc":"2.0')
+
+        srv_t = threading.Thread(target=serve, daemon=True)
+        srv_t.start()
+        pool = http_pool.JsonRpcPool()
+        try:
+            status, _body, err, timed_out, _ms = pool.post_json(
+                f"http://127.0.0.1:{port}/",
+                b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                timeout=2.0,
+            )
+            self.assertIsNone(status, "truncated response must never be returned as HTTP 200")
+            self.assertFalse(timed_out)
+            self.assertIsNotNone(err)
+        finally:
+            pool.close_all()
+            lsock.close()
+            srv_t.join(timeout=2.0)
+
+    def test_close_all_generation_prevents_stale_return_to_idle(self) -> None:
+        lsock = socket.create_server(("127.0.0.1", 0))
+        port = lsock.getsockname()[1]
+        req_seen = threading.Event()
+        allow_reply = threading.Event()
+
+        def serve() -> None:
+            conn, _ = lsock.accept()
+            with conn:
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return
+                    buf += chunk
+                req_seen.set()
+                allow_reply.wait(3.0)
+                body = b'{"jsonrpc":"2.0","id":1,"result":"0x1"}'
+                conn.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    + f"Content-Length: {len(body)}\r\nConnection: keep-alive\r\n\r\n".encode()
+                    + body
+                )
+
+        srv_t = threading.Thread(target=serve, daemon=True)
+        srv_t.start()
+        pool = http_pool.JsonRpcPool(max_idle_per_host=4)
+        out: list[tuple[int | None, str, str | None, bool, float]] = []
+
+        def worker() -> None:
+            out.append(
+                pool.post_json(
+                    f"http://127.0.0.1:{port}/",
+                    b'{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                    timeout=3.0,
+                )
+            )
+
+        wt = threading.Thread(target=worker)
+        try:
+            wt.start()
+            self.assertTrue(req_seen.wait(2.0))
+            pool.close_all()  # Bump generation while request is in flight.
+            allow_reply.set()
+            wt.join(timeout=3.0)
+            self.assertEqual(len(out), 1)
+            self.assertEqual(out[0][0], 200)
+            self.assertEqual(pool.idle_count(), 0, "in-flight connection from pre-close_all generation must not re-enter idle pool")
+        finally:
+            allow_reply.set()
+            pool.close_all()
+            lsock.close()
+            srv_t.join(timeout=2.0)
 
 
 if __name__ == "__main__":

@@ -104,6 +104,30 @@ class PythonSdkTest(unittest.TestCase):
         self.assertEqual([r["provider"] for r in capped], ["Alpha RPC"])
         with self.assertRaises(RPCVitalsError):
             c.get_stat("does-not-exist")
+        with self.assertRaises(ValueError):
+            c.get_leaderboard("paidd")
+
+    def test_recommend_sorts_zero_values_before_positive_values(self) -> None:
+        c = RPCVitalsClient(base_url=self.base_url)
+        fake_pricing = {"providers": [
+            {"provider": "PositiveRPC", "slug": "positiverpc", "has_paid_tier": True, "effective_usd_per_1m_mix": 1.0},
+            {"provider": "ZeroRPC", "slug": "zerorpc", "has_paid_tier": True, "effective_usd_per_1m_mix": 0.0},
+            {"provider": "NullRPC", "slug": "nullrpc", "has_paid_tier": True, "effective_usd_per_1m_mix": None},
+        ]}
+        fake_lb = {"providers": [
+            {"provider": "PositiveRPC", "overall_score": 80.0, "global_hub_p50_ms": 1.0, "total_data_freshness_ms": 1.0},
+            {"provider": "ZeroRPC", "overall_score": 80.0, "global_hub_p50_ms": 0.0, "total_data_freshness_ms": 0.0},
+            {"provider": "NullRPC", "overall_score": 80.0, "global_hub_p50_ms": None, "total_data_freshness_ms": None},
+        ]}
+        orig_p, orig_lb = c.get_pricing, c.get_leaderboard
+        c.get_pricing = lambda: fake_pricing  # type: ignore[method-assign]
+        c.get_leaderboard = lambda tier="public": fake_lb  # type: ignore[method-assign]
+        try:
+            for goal in ("cost", "latency", "freshness"):
+                order = [r["provider"] for r in c.recommend(goal=goal, paid_only=True)]
+                self.assertEqual(order, ["ZeroRPC", "PositiveRPC", "NullRPC"], f"goal={goal}")
+        finally:
+            c.get_pricing, c.get_leaderboard = orig_p, orig_lb  # type: ignore[method-assign]
 
     def test_cli_commands(self) -> None:
         buf = io.StringIO()

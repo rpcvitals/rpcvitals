@@ -5,6 +5,7 @@ import {
   ALLOWED_EVENTS, classifyReferrer, classifyUa, sanitizeEvent, recordAnalyticsEvent, ROLLUP_SQL, FUNNEL_SQL,
 } from "../analytics/event_contract.mjs";
 import { onRequestPost, onRequestOptions } from "../functions/api/v1/collect.js";
+import { onRequest as onMiddlewareRequest, markdownAssetForPath } from "../functions/_middleware.js";
 
 const ORIGIN = "https://rpcvitals.com";
 const NOW = Date.UTC(2026, 11, 19, 8, 30, 15);
@@ -95,8 +96,10 @@ test("sanitizeEvent normalizes, truncates and strips PII / secrets", () => {
     { event: "pageview", path: "https://evil.example/" }, { event: "pageview", path: "//evil.example/x" }]) {
     assert.equal(sanitizeEvent(bad, meta), null);
   }
+  const fakeAlice = "alice" + "@" + "example.com";
+  const fakeBob = "bob" + "@" + "example.com";
   const ev = sanitizeEvent({
-    event: "provider_docs_click", path: "/chains/eth/?q=alice@example.com#top", sid: "abc123xyz",
+    event: "provider_docs_click", path: `/chains/eth/?q=${fakeAlice}#top`, sid: "abc123xyz",
     ref_host: "https://www.Google.com/search?q=rpc", utm_source: "ChatGPT.com", utm_medium: "referral",
     utm_campaign: "launch", target: "https://docs.example.net/rpc/quickstart?apikey=zzz#auth",
   }, meta);
@@ -106,8 +109,8 @@ test("sanitizeEvent normalizes, truncates and strips PII / secrets", () => {
     campaign: "chatgpt.com/referral/launch", target: "docs.example.net/rpc/quickstart", country: "DE", device: "desktop",
   });
   const dirty = sanitizeEvent({
-    event: "pageview", path: `/u/alice@example.com/203.0.113.7/0123456789abcdef0123456789abcdef/${"a-".repeat(100)}`,
-    ref_host: "203.0.113.7", utm_source: "token=hunter2", utm_campaign: "x-".repeat(50), ref: "bob@example.com",
+    event: "pageview", path: `/u/${fakeAlice}/203.0.113.7/0123456789abcdef0123456789abcdef/${"a-".repeat(100)}`,
+    ref_host: "203.0.113.7", utm_source: "token=hunter2", utm_campaign: "x-".repeat(50), ref: fakeBob,
     target: "0123456789abcdef0123456789abcdef", sid: "NOT-VALID!",
   }, { country: "T1", ua: "" });
   assert.equal(dirty.path, "/other");
@@ -193,4 +196,55 @@ test("onRequestPost status contract: 204 / 400 / 403 / 413 and D1 degradation", 
   const opt = onRequestOptions();
   assert.equal(opt.status, 204);
   assert.equal(opt.headers.get("allow"), "POST, OPTIONS");
+});
+
+test("middleware: paid markdown routes, Vary append, and ASSETS.fetch exception fallback", async () => {
+  assert.equal(markdownAssetForPath("/paid"), "/api/v1/paid/leaderboard.md");
+  assert.equal(markdownAssetForPath("/paid/"), "/api/v1/paid/leaderboard.md");
+  assert.equal(markdownAssetForPath("/paid/compare/alchemy-vs-infura/"), "/api/v1/paid/compare/alchemy-vs-infura.md");
+
+  // 1) Existing Vary: Origin must be preserved and merged into "Origin, Accept".
+  const reqHtml = new Request(`${ORIGIN}/paid/compare/alchemy-vs-infura/`, { method: "GET" });
+  const resHtml = await onMiddlewareRequest({
+    request: reqHtml,
+    env: {},
+    next: async () => new Response("<html>ok</html>", { headers: { "content-type": "text/html", vary: "Origin" } }),
+  });
+  assert.equal(resHtml.headers.get("vary"), "Origin, Accept");
+  assert.equal(resHtml.headers.get("cloudflare-cdn-cache-control"), "no-store");
+
+  // 2) ASSETS.fetch throwing must gracefully fall back to context.next() HTML instead of 500.
+  const reqMd = new Request(`${ORIGIN}/paid/`, {
+    method: "GET",
+    headers: { accept: "text/markdown" },
+  });
+  const resFallback = await onMiddlewareRequest({
+    request: reqMd,
+    env: {
+      ASSETS: {
+        fetch: async () => {
+          throw new Error("assets binding transient error");
+        },
+      },
+    },
+    next: async () => new Response("<html>paid</html>", { headers: { "content-type": "text/html", vary: "Origin" } }),
+  });
+  assert.equal(resFallback.status, 200);
+  assert.equal(await resFallback.text(), "<html>paid</html>");
+  assert.equal(resFallback.headers.get("vary"), "Origin, Accept");
+
+  // 3) ASSETS.fetch succeeding serves text/markdown and appends Accept without clobbering Vary: Origin.
+  const resMd = await onMiddlewareRequest({
+    request: reqMd,
+    env: {
+      ASSETS: {
+        fetch: async () => new Response("# Paid\n", { status: 200, headers: { vary: "Origin" } }),
+      },
+    },
+    next: async () => new Response("<html>should-not-run</html>"),
+  });
+  assert.equal(resMd.status, 200);
+  assert.equal(resMd.headers.get("content-type"), "text/markdown; charset=utf-8");
+  assert.equal(resMd.headers.get("x-markdown-source"), "/api/v1/paid/leaderboard.md");
+  assert.equal(resMd.headers.get("vary"), "Origin, Accept");
 });

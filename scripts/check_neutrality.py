@@ -95,7 +95,7 @@ NR08_LEGACY_BRAND = re.compile(r"(?!)")
 NR06_SECRET_OR_PII = re.compile(
     r"(?i)\b(k_[a-z0-9_-]{12,}|ghp_[a-z0-9]{20,}|sk-[a-z0-9]{20,})\b"
     r"|bearer\s+[a-z0-9._-]{16,}"
-    r"|[a-z0-9._%+-]+@(?!(?:rpcvitals|example)\.com(?![a-z0-9-]|\.[a-z0-9]))[a-z0-9.-]+\.[a-z]{2,}"
+    r"|(?<![a-z0-9._%+-])(?!(?:ops|submit)@rpcvitals\.com(?![a-z0-9-]|\.[a-z0-9]))[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}"
 )
 
 NR06_BAD_UNSAFE_ONCLICK = re.compile(r"""onclick\s*=\s*"copyCmd\('""")

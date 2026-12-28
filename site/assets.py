@@ -809,34 +809,70 @@ function tcoSet(c, n, dg, emptyTxt) {
   if (c.textContent !== txt) { c.textContent = txt; }
   c.setAttribute("data-v", n === null ? "" : String(n));
 }
+function tcoDec(v) {
+  if (typeof v === "boolean" || v === null || v === undefined) { return null; }
+  var s = typeof v === "number" ? (isFinite(v) && v >= 0 ? String(v) : "") : (typeof v === "string" ? v.trim() : "");
+  var m = /^(\\d+)(?:\\.(\\d+))?(?:[eE]([+-]?\\d+))?$/.exec(s);
+  if (!m) { return null; }
+  var d = m[1] + (m[2] || ""), e = (m[3] ? parseInt(m[3], 10) : 0) - (m[2] ? m[2].length : 0);
+  return e >= 0 ? [BigInt(d) * (10n ** BigInt(e)), 0] : [BigInt(d), -e];
+}
+function tcoAdd(a, b) { var s = Math.max(a[1], b[1]); return [a[0] * (10n ** BigInt(s - a[1])) + b[0] * (10n ** BigInt(s - b[1])), s]; }
+function tcoMul(a, b) { return [a[0] * b[0], a[1] + b[1]]; }
+function tcoSubPos(a, b) {
+  var s = Math.max(a[1], b[1]), d = a[0] * (10n ** BigInt(s - a[1])) - b[0] * (10n ** BigInt(s - b[1]));
+  return d > 0n ? [d, s] : [0n, 0];
+}
+function tcoCents(a, b) {
+  var s = Math.max(a[1], b[1]);
+  var best = a[0] * (10n ** BigInt(s - a[1])) >= b[0] * (10n ** BigInt(s - b[1])) ? a : b;
+  if (best[1] <= 2) { return Number(best[0] * (10n ** BigInt(2 - best[1]))) / 100; }
+  var div = 10n ** BigInt(best[1] - 2), q = best[0] / div, r = best[0] % div;
+  return Number(r * 2n >= div ? q + 1n : q) / 100;
+}
+function tcoBill(d, vDec, mix) {
+  var unitRate = tcoDec(d.usd_per_1m_cu);
+  if (unitRate === null || vDec === null) { return null; }
+  var freeU = d.free_included_units == null ? [0n, 0] : tcoDec(d.free_included_units);
+  var baseF = d.entry_base_usd_mo == null ? [0n, 0] : tcoDec(d.entry_base_usd_mo);
+  if (freeU === null || baseF === null) { return null; }
+  var fMap = { eth_call: "eth_call_cu", eth_blockNumber: "block_number_cu", eth_getLogs: "getlogs_cu_per_call", archive_read: "archive_cu" };
+  var upr = [0n, 0], keys = Object.keys(mix);
+  for (var k = 0; k < keys.length; k++) {
+    var m = keys[k], w = tcoDec(mix[m]);
+    if (w === null) { return null; }
+    if (w[0] === 0n) { continue; }
+    var fld = fMap[m];
+    if (!fld) { return null; }
+    var u = tcoDec(d[fld]);
+    if (u === null && m === "archive_read") {
+      var ec = tcoDec(d.eth_call_cu), am = d.archive_cu_multiplier == null ? [1n, 0] : tcoDec(d.archive_cu_multiplier);
+      u = ec !== null && am !== null ? tcoMul(ec, am) : null;
+    }
+    if (u === null) { return null; }
+    upr = tcoAdd(upr, tcoMul(w, u));
+  }
+  var billable = tcoSubPos(tcoMul(tcoMul(vDec, [1000000n, 0]), upr), freeU);
+  var prod = tcoMul(billable, unitRate);
+  return tcoCents(baseF, [prod[0], prod[1] + 6]);
+}
 function tcoCalc() {
   var table = document.getElementById("tco-table"), vol = document.getElementById("tco-vol");
   if (!table || !vol || !table.tBodies[0]) { return; }
-  var v = Math.max(0, parseFloat(vol.value) || 0);
+  var vNum = parseFloat(vol.value), v = isFinite(vNum) && vNum >= 0 ? vNum : 0, vDec = tcoDec(v);
   var mix = tcoParseMix(tcoMix), body = table.tBodies[0], rows = [], best = null;
   for (var i = 0; i < body.rows.length; i++) {
     var r = body.rows[i], raw = r.getAttribute("data-pricing");
     if (!raw) { continue; }
     if (r._pd === undefined) { try { r._pd = JSON.parse(raw); } catch (err) { r._pd = null; } }
-    var d = r._pd, noPaid = d && d.has_paid_tier === false, unitRate = d && !noPaid ? tcoNum(d, ["usd_per_1m_cu"]) : null, bill = null;
-    if (unitRate !== null) {
-      if (unitRate === 0) {
-        bill = 0;
-      } else {
-        var ec = tcoNum(d, ["eth_call_cu"]) || 0, bn = tcoNum(d, ["block_number_cu"]) || 0;
-        var gl = tcoNum(d, ["getlogs_cu_per_call"]) || 0, am = tcoNum(d, ["archive_cu_multiplier"]) || 1;
-        var upr = (mix.eth_call || 0) * ec + (mix.eth_blockNumber || 0) * bn + (mix.eth_getLogs || 0) * gl + (mix.archive_read || 0) * ec * am;
-        var totalUnits = v * 1e6 * upr, freeUnits = tcoNum(d, ["free_included_units"]) || 0;
-        var overage = (Math.max(0, totalUnits - freeUnits) / 1e6) * unitRate;
-        bill = Math.round(Math.max(tcoNum(d, ["entry_base_usd_mo"]) || 0, overage) * 100) / 100;
-      }
-    }
+    var d = r._pd, noPaid = d && d.has_paid_tier === false;
+    var bill = d && !noPaid ? tcoBill(d, vDec, mix) : null;
     var bc = r._bc || (r._bc = r.querySelector(".tco-bill")), ecCell = r._ec || (r._ec = r.querySelector(".tco-eff"));
     tcoSet(bc, bill, 2, noPaid ? "No Paid SLA" : "Quote");
     tcoSet(ecCell, bill !== null && v > 0 ? bill / v : null, 2, "-");
     r._cv = null;
     rows.push([r, bill]);
-    if (bill !== null && bill > 0 && (best === null || bill < best)) { best = bill; }
+    if (bill !== null && bill >= 0 && (best === null || bill < best)) { best = bill; }
   }
   for (var j = 0; j < rows.length; j++) {
     var on = best !== null && rows[j][1] === best;
