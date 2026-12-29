@@ -12,30 +12,24 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
-import math
 import pathlib
 import re
 import sys
-import unicodedata
 from typing import Any
 
 _COLLECTOR_DIR = pathlib.Path(__file__).resolve().parent.parent / "collector"
 if str(_COLLECTOR_DIR) not in sys.path:
-    sys.path.insert(0, str(_COLLECTOR_DIR))
+    sys.path.append(str(_COLLECTOR_DIR))
 
-import scoring  # noqa: E402  (also imported by render_html; path set up here once)
+import scoring  # noqa: E402
+import site_config as sc  # noqa: E402
 
 # Module attribute -> site SSOT key, resolved per access by ``__getattr__`` (render_html reads ``ai.SITE_ORIGIN`` etc.).
 SITE_ATTRS = {"SITE_ORIGIN": "site_origin", "BRAND_NAME": "brand_name", "CONTACT_EMAIL": "contact_email",
               "PUBLIC_REPO_URL": "public_repo_url", "REPO_URL": "public_repo_url", "CONTACT": "contact_email"}
-HEALTHY_STATUSES = frozenset({"healthy", "ok", "up", "online"})
-BASELINE_PREVIEW = "baseline_preview"
-
-# (key, label, weight %) — mirrors docs/architecture.md section 2.
-DIMENSIONS: list[tuple[str, str, int]] = [
-    ("latency", "Global E2E Latency", 25), ("freshness", "Block Freshness", 20),
-    ("total_freshness", "Total Data Freshness", 20), ("consistency", "Method Consistency", 15),
-    ("reliability", "Reliability & WS", 10), ("efficiency", "Efficiency & Value", 10)]
+HEALTHY_STATUSES = sc.HEALTHY_STATUSES
+BASELINE_PREVIEW = sc.BASELINE_PREVIEW
+DIMENSIONS = sc.DIMENSIONS
 
 # (key, label, higher_is_better)
 SUMMARY_METRICS: list[tuple[str, str, bool]] = [
@@ -91,11 +85,8 @@ DISCLOSURE = ("Independent third-party multi-region cloud vantage points; zero p
 
 
 def site_config(lb: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Brand SSOT: the snapshot's ``lb["site"]`` wins, else ``leaderboard.load_site_config()`` (config/site.json)."""
-    if isinstance(site := (lb or {}).get("site"), dict) and site:
-        return site
-    import leaderboard  # lazy: leaderboard imports this module at load time
-    return leaderboard.load_site_config()
+    """Brand SSOT: the snapshot's ``lb["site"]`` wins, else ``site_config.load_site_config()``."""
+    return sc.site_config(lb)
 
 
 def __getattr__(name: str) -> Any:
@@ -113,22 +104,15 @@ def reproduce_text(site: dict[str, Any]) -> str:
 
 def num(v: Any) -> float | None:
     """Finite float or ``None`` (bools, NaN and +/-Infinity are rejected)."""
-    try:
-        n = math.nan if isinstance(v, bool) or v is None else float(v)
-    except (TypeError, ValueError):
-        return None
-    return n if math.isfinite(n) else None
+    return sc.num(v)
 
 
 def fmt(v: Any, unit: str = "", digits: int = 1) -> str:
-    if (n := num(v)) is None:
-        return "-"
-    return (f"{int(n):,}" if n.is_integer() else f"{n:,.{digits}f}".rstrip("0").rstrip(".")) + unit
+    return sc.fmt(v, unit, digits)
 
 
 def slugify_provider(name: str) -> str:
-    ascii_name = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-") or "provider"
+    return sc.slugify_provider(name)
 
 
 def compare_slug(name_a: str, name_b: str) -> str:

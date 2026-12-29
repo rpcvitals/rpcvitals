@@ -11,7 +11,7 @@ import html
 import re
 from typing import Any
 
-import render_ai as ai
+import site_config as ai
 
 
 def _usd(v: Any, digits: int = 2) -> str:

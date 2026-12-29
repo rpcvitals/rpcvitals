@@ -1,0 +1,11 @@
+{
+  "name": "rpcvitals-wrangler-tools",
+  "private": true,
+  "description": "Pinned Wrangler CLI toolchain for RPCVitals Cloudflare Pages deployment",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "wrangler": "4.176.0"
+  }
+}

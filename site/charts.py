@@ -15,7 +15,7 @@ from typing import Any
 
 _COLLECTOR_DIR = pathlib.Path(__file__).resolve().parent.parent / "collector"
 if str(_COLLECTOR_DIR) not in sys.path:
-    sys.path.insert(0, str(_COLLECTOR_DIR))
+    sys.path.append(str(_COLLECTOR_DIR))
 
 import scoring  # noqa: E402
 

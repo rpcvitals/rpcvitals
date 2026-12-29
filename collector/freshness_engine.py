@@ -13,7 +13,9 @@ from typing import Any, Callable
 try:
     from . import probe_lib  # type: ignore[attr-defined]
 except ImportError:  # flat sys.path layout (tests, CLI, remote `python3 -` bootstrap)
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    _here = str(pathlib.Path(__file__).resolve().parent)
+    if _here not in sys.path:
+        sys.path.append(_here)
     import probe_lib  # type: ignore[no-redef]
 
 MODES = ("http", "ws", "dual")

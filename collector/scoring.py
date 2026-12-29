@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import math
 import statistics
-from typing import Any
+from typing import Any, Literal
+
+MetricValue = float | Literal["failed", "inconclusive"] | None
 
 METHODOLOGY_VERSION = "2026-12-18.v2"
 NEUTRAL_PRIOR = 50.0  # published constant; never tuned per cohort (no cohort medians, no free-riding)
@@ -124,7 +126,7 @@ def anchor_score(value: float, best: float, worst: float, scale: str = "lin") ->
     return round(100.0 * min(1.0, max(0.0, frac)), 2)
 
 
-def compute_total_data_freshness(freshness_delta_ms: float | None, rpc_p95_ms: float | None) -> float | None:
+def compute_total_data_freshness(freshness_delta_ms: MetricValue, rpc_p95_ms: MetricValue) -> float | None:
     """``freshness_delta_ms + rpc_p95_ms`` ("fact happened -> response received"); ``None`` if either is missing."""
     fresh, p95 = _num(freshness_delta_ms), _num(rpc_p95_ms)
     if fresh is None or p95 is None:
@@ -132,7 +134,7 @@ def compute_total_data_freshness(freshness_delta_ms: float | None, rpc_p95_ms: f
     return round(fresh + p95, 1)
 
 
-def _global_latency(m: dict[str, Any]) -> tuple[float | None, float | None]:
+def _global_latency(m: dict[str, Any]) -> tuple[MetricValue, MetricValue]:
     p50, p95 = _num(m.get("latency_p50_ms")), _num(m.get("latency_p95_ms"))
     cities = m.get("city_latency_ms")
     if isinstance(cities, dict):
@@ -229,7 +231,10 @@ def _resolve_weights(weights: dict[str, float] | None) -> dict[str, float]:
 def score_provider(m: dict[str, Any], weights: dict[str, float] | None = None) -> dict[str, Any]:
     """Score one provider with fixed-prior shrinkage (see module docstring); never renormalises."""
     w = _resolve_weights(weights)
-    total_w = sum(w.values())
+    # Scale weights by max weight before summing/multiplying so extreme finite values (e.g. 1e308) never overflow to inf.
+    max_w = max(w.values())
+    wn = {d: v / max_w for d, v in w.items()}
+    total_w = sum(wn.values())
     metrics = extract_metrics(m)
     dim_scores: dict[str, float | None] = {}
     details: dict[str, dict[str, float]] = {}
@@ -245,20 +250,24 @@ def score_provider(m: dict[str, Any], weights: dict[str, float] | None = None) -
         c_d = sum(eff_subs[k] for k in parts) / sub_w
         k_d = sum(eff_subs[k] * s for k, s in parts.items()) / sub_w
         dim_scores[dim] = round(k_d + (1.0 - c_d) * NEUTRAL_PRIOR, 2) if parts else None
-        if parts and w[dim] > 0:
-            known += w[dim] * k_d / total_w
-            coverage += w[dim] * c_d / total_w
-            effective[dim] = round(w[dim] * c_d / total_w, 4)
-    coverage = min(1.0, coverage)
+        if parts and wn[dim] > 0:
+            ratio = wn[dim] / total_w
+            known += ratio * k_d
+            coverage += ratio * c_d
+            effective[dim] = round(ratio * c_d, 4)
+    coverage = min(1.0, max(0.0, coverage))
     measured = coverage > 0
     if measured:
         effective["neutral_prior"] = round(1.0 - coverage, 4)
     rankable = measured and coverage + 1e-9 >= MIN_RANK_COVERAGE
+    overall = round(min(100.0, max(0.0, known + (1.0 - coverage) * NEUTRAL_PRIOR)), 2) if measured else None
+    score_lo = round(min(100.0, max(0.0, known)), 2) if measured else None
+    score_hi = round(min(100.0, max(0.0, known + (1.0 - coverage) * 100.0)), 2) if measured else None
     return {
         "provider": str(m.get("provider") or m.get("name") or ""),
-        "overall_score": round(known + (1.0 - coverage) * NEUTRAL_PRIOR, 2) if measured else None,
-        "score_lo": round(known, 2) if measured else None,
-        "score_hi": round(known + (1.0 - coverage) * 100.0, 2) if measured else None,
+        "overall_score": overall if (overall is not None and math.isfinite(overall)) else None,
+        "score_lo": score_lo if (score_lo is not None and math.isfinite(score_lo)) else None,
+        "score_hi": score_hi if (score_hi is not None and math.isfinite(score_hi)) else None,
         "rankable": rankable,
         "provisional": not rankable,
         "dimension_scores": dim_scores,

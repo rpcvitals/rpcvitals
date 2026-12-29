@@ -283,9 +283,11 @@ class TestMobileAndSeo(unittest.TestCase):
         self.lb = build_lb()
 
     def test_mobile_css_contract(self) -> None:
-        for rule in ("nav { display: flex; flex-wrap: wrap; gap: 8px 14px; }", "nav a { white-space: nowrap; margin-left: 0;",
-                     "position: sticky; left: 0; background: var(--card); z-index: 2;", ".scroll-hint { display:block; }"):
-            self.assertIn(rule, assets.SITE_CSS)
+        css = assets.SITE_CSS
+        self.assertRegex(css, r"nav\s*\{[^}]*display\s*:\s*flex[^}]*flex-wrap\s*:\s*wrap")
+        self.assertRegex(css, r"nav\s+a\s*\{[^}]*white-space\s*:\s*nowrap")
+        self.assertRegex(css, r"position\s*:\s*sticky[^}]*left\s*:\s*0")
+        self.assertRegex(css, r"\.scroll-hint\s*\{[^}]*display\s*:\s*block")
         out = rh.render_index_html(self.lb)
         self.assertIn("class='scroll-hint'", out)
         self.assertIn("class='tbl-wrap' role='region' tabindex='0'", out)

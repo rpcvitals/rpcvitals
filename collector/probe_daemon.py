@@ -26,7 +26,6 @@ import ssl
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -35,8 +34,9 @@ from typing import Any, Callable
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+    sys.path.append(str(SCRIPT_DIR))
 
+import freshness_engine  # noqa: E402
 import http_pool  # noqa: E402
 import probe_lib as lib  # noqa: E402
 import sanitizer as _ext_sanitizer  # noqa: E402  - hard dependency (NR-06): missing sanitizer = refuse to start
@@ -421,7 +421,7 @@ def run_round(
 ) -> list[dict[str, Any]]:
     ts = time.time() if ts is None else ts
     bench_fn = bench_fn or _default_bench
-    race_fn = race_fn or (lambda provs, secs: lib.run_freshness_race(provs, duration_secs=secs))
+    race_fn = race_fn or (lambda provs, secs: freshness_engine.run_async_freshness_race(provs, duration_secs=secs))
     rpc_fn = rpc_fn or _rpc_post
     try:
         ntp = (ntp_fn or read_ntp_offset_ms)()

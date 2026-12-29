@@ -8,10 +8,9 @@ is published only under its own prefixes (api/v1/paid/..., paid/compare/...)."""
 from __future__ import annotations
 
 import argparse
-import html
 import functools
+import html
 import importlib.util
-import itertools
 import json
 import os
 import pathlib
@@ -22,13 +21,15 @@ from typing import Any, Callable
 
 SITE_DIR = pathlib.Path(__file__).resolve().parent
 if str(SITE_DIR) not in sys.path:
-    sys.path.insert(0, str(SITE_DIR))
+    sys.path.append(str(SITE_DIR))
 
-import leaderboard  # noqa: E402  (also puts collector/ on sys.path)
+import compare_pairs as cp  # noqa: E402
+import leaderboard  # noqa: E402
 import render_agent as ag  # noqa: E402
 import render_ai as ai  # noqa: E402
 import render_html as rh  # noqa: E402
 import sanitizer  # noqa: E402
+import site_config as sc  # noqa: E402
 
 
 # Renderer modules landing on parallel branches; ``None`` until they exist (``_hook`` then uses fallbacks).
@@ -56,22 +57,14 @@ def _write(path: pathlib.Path, body: Any) -> None:
     if isinstance(body, (bytes, bytearray)):
         path.write_bytes(bytes(body))
         return
-    path.write_text(body if isinstance(body, str) else json.dumps(body, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    path.write_text(
+        body if isinstance(body, str) else json.dumps(body, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+        "utf-8",
+    )
 
 
 def compare_pairs(lb: dict[str, Any], top_n: int = COMPARE_TOP_N) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Top-N pairwise combinations plus every pair the dashboard links to (each row vs. its first rival)."""
-    rows = lb.get("providers") or []
-    pos = {id(r): i for i, r in enumerate(rows)}  # display order; unranked rows (rank=None) sort last
-    pairs = list(itertools.combinations(rows[:top_n], 2))
-    for row in rows:
-        rival = next((r for r in rows if r.get("provider") != row.get("provider")), None)
-        if rival is not None:
-            pairs.append((rival, row) if pos[id(rival)] < pos[id(row)] else (row, rival))
-    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
-    for a, b in pairs:
-        out.setdefault(ai.compare_slug(str(a.get("provider")), str(b.get("provider"))), (a, b))
-    return list(out.values())
+    return cp.top_pairs(lb, top_n=top_n)
 
 
 def workloads_doc(lb: dict[str, Any]) -> dict[str, Any]:
@@ -173,25 +166,7 @@ def _fallback_og(lb: dict[str, Any], a: dict[str, Any], b: dict[str, Any]) -> st
 
 
 def all_compare_pairs(lb: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """All pairwise combinations across benchmarked + commercial-only providers (never fabricates latency)."""
-    base = compare_pairs(lb)
-    if ai.is_paid(lb.get("tier")):
-        return base
-    seen_names = {str(r.get("provider")) for r in (lb.get("providers") or []) if isinstance(r, dict)}
-    extras = [
-        {"provider": e["provider"], "slug": ai.slugify_provider(e["provider"]), "docs_url": e.get("docs_url"),
-         "pricing_url": e.get("pricing_url"), "endpoint_kind": e.get("endpoint_kind"),
-         "endpoint_note": e.get("endpoint_note"), "reason": e.get("reason")}
-        for e in ai.excluded_providers(lb) if e["provider"] not in seen_names
-    ]
-    all_rows = list(lb.get("providers") or []) + extras
-    out: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
-        ai.compare_slug(str(a.get("provider")), str(b.get("provider"))): (a, b) for a, b in base
-    }
-    for a, b in itertools.combinations(all_rows, 2):
-        a, b = ai.canonical_pair(a, b)
-        out.setdefault(ai.compare_slug(str(a.get("provider")), str(b.get("provider"))), (a, b))
-    return list(out.values())
+    return cp.all_pairs(lb)
 
 
 def _write_compare(root: pathlib.Path, lb: dict[str, Any], pricing_doc: dict[str, Any] | None = None) -> list[str]:
@@ -368,17 +343,36 @@ def _check_out_dir(out_dir: pathlib.Path) -> None:
         raise ValueError(f"refusing to replace {out_dir}: not an empty dir or a previous site build")
 
 
-def _load_lb(path: pathlib.Path, cfg: dict[str, Any], workloads: dict[str, Any], tier: str | None = None) -> dict[str, Any]:
+def _load_lb(
+    path: pathlib.Path,
+    cfg: dict[str, Any],
+    workloads: dict[str, Any],
+    tier: str | None = None,
+    generated_at_utc: str | None = None,
+) -> dict[str, Any]:
     doc = leaderboard.load_json(path)
-    return leaderboard.compute_leaderboard({**doc, "tier": tier or doc.get("tier")}, cfg=cfg, workloads=workloads)
+    return leaderboard.compute_leaderboard(
+        {**doc, "tier": tier or doc.get("tier")},
+        cfg=cfg,
+        workloads=workloads,
+        generated_at_utc=generated_at_utc,
+    )
 
 
-def build_site(input_path: pathlib.Path, out_dir: pathlib.Path, config_path: pathlib.Path | None = None,
-               paid_input: pathlib.Path | None = None, evidence: pathlib.Path | None = None,
-               indexnow_key: str | None = None, paid_evidence: pathlib.Path | None = None) -> dict[str, Any]:
+def build_site(
+    input_path: pathlib.Path,
+    out_dir: pathlib.Path,
+    config_path: pathlib.Path | None = None,
+    paid_input: pathlib.Path | None = None,
+    evidence: pathlib.Path | None = None,
+    indexnow_key: str | None = None,
+    paid_evidence: pathlib.Path | None = None,
+    generated_at_utc: str | None = None,
+) -> dict[str, Any]:
     cfg, workloads = leaderboard.load_config(config_path), leaderboard.load_workloads(config_path)
-    lb = _load_lb(input_path, cfg, workloads)
-    paid_lb = _load_lb(paid_input, cfg, workloads, tier="paid") if paid_input is not None else None
+    build_ts = sc.utc_now_iso(generated_at_utc or os.environ.get("RPCVITALS_GENERATED_AT_UTC"))
+    lb = _load_lb(input_path, cfg, workloads, generated_at_utc=build_ts)
+    paid_lb = _load_lb(paid_input, cfg, workloads, tier="paid", generated_at_utc=build_ts) if paid_input is not None else None
     _check_out_dir(out_dir := out_dir.resolve())
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     stage, old = (out_dir.parent / f".{out_dir.name}-{kind}-{os.getpid()}" for kind in ("staging", "old"))
@@ -414,11 +408,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--paid-evidence", help="Optional Paid-tier evidence JSONL (strictly isolated to paid paths).")
     parser.add_argument("--evidence", help="Optional evidence JSONL; field-whitelisted and sanitized line by line.")
     parser.add_argument("--indexnow-key", default=None, help="Optional IndexNow key; writes <key>.txt into dist.")
+    parser.add_argument("--generated-at-utc", default=None, help="Fixed ISO-8601 UTC timestamp for deterministic reproducible builds.")
     args = parser.parse_args(argv)
     opt = {k: pathlib.Path(v) if v else None for k, v in (
         ("paid_input", args.paid_input), ("paid_evidence", args.paid_evidence), ("evidence", args.evidence))}
     lb = build_site(pathlib.Path(args.input), pathlib.Path(args.out), pathlib.Path(args.config),
-                    indexnow_key=args.indexnow_key, **opt)
+                    indexnow_key=args.indexnow_key, generated_at_utc=args.generated_at_utc, **opt)
     print(f"[ok] materialized {len(lb['providers'])} providers into {args.out}")
     return 0
 

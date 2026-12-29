@@ -14,12 +14,13 @@ and Dataset Card generation without requiring ``pyarrow``.
 from __future__ import annotations
 
 import argparse
-import datetime as dt
+import hashlib
 import json
 import pathlib
 import re
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -62,21 +63,40 @@ def _read_json(path: pathlib.Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _snapshot_ts(doc: dict[str, Any]) -> str:
+    return str(doc.get("snapshot_timestamp_utc") or doc.get("generated_at_utc") or "").strip()
+
+
 def _partition_date(snapshot_ts: str | None) -> tuple[str, str, str]:
     m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(snapshot_ts or ""))
     if m:
         return m.group(1), m.group(2), m.group(3)
-    now = dt.datetime.now(dt.timezone.utc)
-    return f"{now.year:04d}", f"{now.month:02d}", f"{now.day:02d}"
+    raise ValueError(f"missing or invalid snapshot_timestamp_utc for partition date: {snapshot_ts!r}")
 
 
 def extract_tables(api_v1_dir: pathlib.Path) -> tuple[str, dict[str, list[dict[str, Any]]]]:
-    """Flatten published API snapshots into tabular records for Hive-partitioned Parquet."""
+    """Flatten published API snapshots into tabular records for Hive-partitioned Parquet.
+
+    Enforces strict batch consistency: leaderboard, pricing, workloads, and probes MUST carry
+    an identical non-empty snapshot timestamp (fail-closed ValueError on mismatch or missing).
+    """
     lb = _read_json(api_v1_dir / "leaderboard.json")
     pr = _read_json(api_v1_dir / "pricing.json")
     wl = _read_json(api_v1_dir / "workloads.json")
     pb = _read_json(api_v1_dir / "probes.json")
-    snap = str(lb.get("snapshot_timestamp_utc") or pb.get("snapshot_timestamp_utc") or "")
+    ts_by_file = {
+        "leaderboard": _snapshot_ts(lb),
+        "pricing": _snapshot_ts(pr),
+        "workloads": _snapshot_ts(wl),
+        "probes": _snapshot_ts(pb),
+    }
+    missing = [k for k, v in ts_by_file.items() if not v]
+    if missing:
+        raise ValueError(f"snapshot_timestamp_missing: {missing}")
+    unique_ts = set(ts_by_file.values())
+    if len(unique_ts) != 1:
+        raise ValueError(f"snapshot_timestamp_mismatch: {ts_by_file}")
+    snap = next(iter(unique_ts))
 
     lb_rows = []
     for r in lb.get("providers") or []:
@@ -166,7 +186,12 @@ def extract_tables(api_v1_dir: pathlib.Path) -> tuple[str, dict[str, list[dict[s
     return snap, {"leaderboard": lb_rows, "pricing": pr_rows, "workloads": wl_rows, "probes": pb_rows}
 
 
-def build_croissant(repo_id: str, snapshot_ts: str, tables: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def build_croissant(
+    repo_id: str,
+    snapshot_ts: str,
+    tables: dict[str, list[dict[str, Any]]],
+    input_sha256: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Build MLCommons Croissant 1.0 JSON-LD metadata for the Hive-partitioned Parquet dataset."""
     distribution = []
     record_sets = []
@@ -226,6 +251,7 @@ def build_croissant(repo_id: str, snapshot_ts: str, tables: dict[str, list[dict[
         "creator": {"@type": "sc:Organization", "name": "RPCVitals", "url": "https://rpcvitals.com"},
         "distribution": distribution,
         "recordSet": record_sets,
+        **({"sourceChecksums": input_sha256} if input_sha256 else {}),
     }
 
 
@@ -247,12 +273,30 @@ def build_readme(repo_id: str, snapshot_ts: str, tables: dict[str, list[dict[str
     )
 
 
+def _input_checksums(api_v1_dir: pathlib.Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name in API_V1_FILES:
+        p = api_v1_dir / f"{name}.json"
+        if p.is_file():
+            out[f"{name}.json"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
 def export_dataset(api_v1_dir: pathlib.Path | None, out_dir: pathlib.Path, repo_id: str = "rpcvitals/benchmarks",
-                   metadata_only: bool = False, *, base_url: str | None = None, timeout: float = 20.0) -> dict[str, Any]:
+                   metadata_only: bool = False, *, base_url: str | None = None, timeout: float = 20.0,
+                   retries: int = 3, retry_interval: float = 5.0) -> dict[str, Any]:
     if base_url:
-        with tempfile.TemporaryDirectory(prefix="rpcvitals-api-fetch-") as td:
-            fetched = fetch_api_v1_dir(base_url, pathlib.Path(td), timeout=timeout)
-            return export_dataset(fetched, out_dir, repo_id=repo_id, metadata_only=metadata_only)
+        last_err: Exception | None = None
+        for attempt in range(max(1, int(retries))):
+            with tempfile.TemporaryDirectory(prefix="rpcvitals-api-fetch-") as td:
+                fetched = fetch_api_v1_dir(base_url, pathlib.Path(td), timeout=timeout)
+                try:
+                    return export_dataset(fetched, out_dir, repo_id=repo_id, metadata_only=metadata_only)
+                except ValueError as exc:
+                    last_err = exc
+                    if attempt + 1 < max(1, int(retries)):
+                        time.sleep(max(0.0, float(retry_interval)))
+        raise RuntimeError(f"batch consistency check failed after {retries} attempts: {last_err}") from last_err
     if api_v1_dir is None:
         raise RuntimeError("either api_v1_dir or base_url must be provided")
     snap, tables = extract_tables(api_v1_dir)
@@ -277,11 +321,15 @@ def export_dataset(api_v1_dir: pathlib.Path | None, out_dir: pathlib.Path, repo_
             pq.write_table(pa.Table.from_pylist(rows), dst, compression="zstd")
             written.append(dst.relative_to(out_dir).as_posix())
 
-    croissant = build_croissant(repo_id, snap, tables)
-    (out_dir / "croissant.json").write_text(json.dumps(croissant, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    checksums = _input_checksums(api_v1_dir)
+    croissant = build_croissant(repo_id, snap, tables, input_sha256=checksums)
+    (out_dir / "croissant.json").write_text(
+        json.dumps(croissant, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
+    )
     (out_dir / "README.md").write_text(build_readme(repo_id, snap, tables), encoding="utf-8")
     return {"snapshot_timestamp_utc": snap, "partition": f"year={year}/month={month}/day={day}",
-            "row_counts": {k: len(v) for k, v in tables.items()}, "parquet_files": written}
+            "row_counts": {k: len(v) for k, v in tables.items()}, "parquet_files": written,
+            "input_sha256": checksums}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -297,10 +345,10 @@ def main(argv: list[str] | None = None) -> int:
         summary = export_dataset(pathlib.Path(args.api_dir), pathlib.Path(args.out),
                                  repo_id=args.repo_id, metadata_only=args.metadata_only,
                                  base_url=args.base_url.strip() or None, timeout=args.timeout)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         print(f"[FAIL] {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False))
     return 0
 
 

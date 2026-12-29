@@ -22,11 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
@@ -36,7 +36,7 @@ jobs:
           INPUT_TAG: ${{ inputs.tag }}
         run: |
           python3 - <<'PY'
-          import datetime as dt, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
+          import datetime as dt, gzip, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, urllib.request
 
           base = "https://rpcvitals.com"
           today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
@@ -77,6 +77,18 @@ jobs:
 
           lb = json.loads((stage / "api/v1/leaderboard.json").read_text(encoding="utf-8"))
           pb = json.loads((stage / "api/v1/probes.json").read_text(encoding="utf-8"))
+          pr = json.loads((stage / "api/v1/pricing.json").read_text(encoding="utf-8"))
+          wl = json.loads((stage / "api/v1/workloads.json").read_text(encoding="utf-8"))
+          ct = json.loads((stage / "api/citable.json").read_text(encoding="utf-8"))
+          ts_map = {
+              "leaderboard": lb.get("snapshot_timestamp_utc"),
+              "probes": pb.get("snapshot_timestamp_utc"),
+              "pricing": pr.get("snapshot_timestamp_utc"),
+              "workloads": wl.get("snapshot_timestamp_utc"),
+              "citable": ct.get("asOf") or ct.get("snapshot_timestamp_utc"),
+          }
+          if any(not v for v in ts_map.values()) or len(set(ts_map.values())) != 1:
+              sys.exit(f"[FAIL] batch snapshot mismatch across endpoints: {ts_map}")
           providers = lb.get("providers") or []
           online = sum(1 for p in (pb.get("probes") or []) if p.get("status") in ("online", "ok", "healthy"))
           if len(providers) < 3 or online < 1:
@@ -85,8 +97,19 @@ jobs:
           out_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release-out"
           out_dir.mkdir(parents=True, exist_ok=True)
           tarball = out_dir / f"rpcvitals-snapshot-{today}.tar.gz"
-          with tarfile.open(tarball, "w:gz") as tf:
-              tf.add(stage, arcname=stage.name)
+          fixed_epoch = int(dt.datetime.fromisoformat(str(ts_map["leaderboard"]).replace("Z", "+00:00")).timestamp())
+
+          def _norm(ti: tarfile.TarInfo) -> tarfile.TarInfo:
+              ti.uid = ti.gid = 0
+              ti.uname = ti.gname = ""
+              ti.mtime = fixed_epoch
+              return ti
+
+          with gzip.GzipFile(filename="", mode="wb", fileobj=tarball.open("wb"), mtime=0) as gz:
+              with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                  for p in sorted(stage.rglob("*")):
+                      if p.is_file():
+                          tf.add(p, arcname=f"{stage.name}/{p.relative_to(stage).as_posix()}", filter=_norm)
 
           digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
           sha_file = out_dir / "SHA256SUMS.txt"

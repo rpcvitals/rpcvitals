@@ -15,17 +15,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22.24.0"
+
+      - name: Static lint (ruff dead-code + ty incremental)
+        run: |
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements/ci.lock
+          ruff check --select E9,F63,F7,F82,F401,F811,F841 site scripts collector aggregator tests
+          ty check --extra-search-path site --extra-search-path collector collector/scoring.py site/site_config.py site/compare_pairs.py site/pricing_model.py packages/python-sdk/src/rpcvitals/client.py
 
       - name: Neutrality & redaction gate
         run: python3 scripts/check_neutrality.py --root .
@@ -50,8 +56,8 @@ jobs:
 
       - name: Build and smoke-test Python SDK
         run: |
-          python3 -m pip install --quiet build twine
-          python3 -m build packages/python-sdk --outdir "$RUNNER_TEMP/rv-sdk-dist"
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements/sdk-build.lock
+          python3 -m build --no-isolation packages/python-sdk --outdir "$RUNNER_TEMP/rv-sdk-dist"
           twine check "$RUNNER_TEMP/rv-sdk-dist"/*
           python3 -m venv "$RUNNER_TEMP/rv-sdk-venv"
           "$RUNNER_TEMP/rv-sdk-venv/bin/pip" install --quiet "$RUNNER_TEMP/rv-sdk-dist"/*.whl

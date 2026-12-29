@@ -15,11 +15,11 @@ from typing import Any
 
 try:
     import render_ai as ai
-    import render_html as rh
-    import render_seo_pages as seo
+    import page_shell as rh
+    import page_shell as seo
     import charts
 except ImportError:  # package-style import
-    from . import charts, render_ai as ai, render_html as rh, render_seo_pages as seo  # type: ignore[no-redef]
+    from . import charts, page_shell as rh, page_shell as seo, render_ai as ai  # type: ignore[no-redef]
 
 PATH, OG = "/pricing/", "/og/pricing.png"
 API_JSON, API_MD = "/api/v1/pricing.json", "/api/v1/pricing.md"

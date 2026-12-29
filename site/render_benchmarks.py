@@ -11,7 +11,7 @@ from typing import Any
 
 import render_agent as ag
 import render_ai as ai
-import render_html as rh
+import page_shell as rh
 import render_seo_pages as seo
 
 BENCHMARK_SPECS: tuple[dict[str, str], ...] = (

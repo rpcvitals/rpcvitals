@@ -99,7 +99,9 @@ cmd_verify() {
   nv="$("$NODE_PREFIX/bin/node" -v 2>/dev/null)" || die "node not runnable at $NODE_PREFIX/bin/node"
   node_version_ok "$nv" || die "node $nv < required v$NODE_MIN_VERSION (wrangler@$WRANGLER_VERSION)"
   wv="$(as_svc "$WRANGLER_BIN" --version 2>&1)" || die "wrangler --version failed"
-  grep -qF "$WRANGLER_VERSION" <<<"$wv" || die "wrangler --version mismatch; expected $WRANGLER_VERSION"
+  local parsed_wv
+  parsed_wv="$(printf '%s\n' "$wv" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  [ "$parsed_wv" = "$WRANGLER_VERSION" ] || die "wrangler --version mismatch; expected $WRANGLER_VERSION, got ${parsed_wv:-$wv}"
   log "verified: node $nv (>= v$NODE_MIN_VERSION), wrangler $WRANGLER_VERSION"
 }
 

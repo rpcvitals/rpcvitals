@@ -14,6 +14,7 @@ LAMBDA_BUNDLE_FILES: tuple[tuple[str, str], ...] = (
     ("collector/http_pool.py", "collector/http_pool.py"),
     ("collector/freshness_engine.py", "collector/freshness_engine.py"),
     ("collector/sanitizer.py", "collector/sanitizer.py"),
+    ("collector/workload_cost.py", "collector/workload_cost.py"),
     ("collector/workload_probe.py", "collector/workload_probe.py"),
     ("config/providers.example.json", "config/providers.example.json"),
     ("config/workloads.json", "config/workloads.json"),

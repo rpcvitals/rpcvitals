@@ -16,9 +16,9 @@ from typing import Any
 
 try:
     import render_ai as ai
-    import render_html as rh
+    import page_shell as rh
 except ImportError:  # package-style import
-    from . import render_ai as ai, render_html as rh  # type: ignore[no-redef]
+    from . import page_shell as rh, render_ai as ai  # type: ignore[no-redef]
 
 import scoring  # noqa: E402  (collector/ is put on sys.path by render_ai)
 
@@ -153,7 +153,7 @@ def _org_same_as(cfg: dict[str, Any]) -> list[str]:
 
 def _dataset(lb: dict[str, Any], name: str, desc: str, path: str, extra_dist: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
     cfg = rh.site_cfg(lb)
-    o, repo = cfg["site_origin"], cfg["public_repo_url"]
+    o = cfg["site_origin"]
     dist = [("application/json", "/api/v1/leaderboard.json"), ("text/markdown", "/api/v1/leaderboard.md"),
             ("text/plain", "/llms.txt"), *extra_dist]
     doi = str(cfg.get("zenodo_doi") or "").strip()
@@ -944,7 +944,7 @@ def render_paid_index_html(paid_lb: dict[str, Any]) -> str:
     """Dedicated SEO-indexable Paid / Production Tier dashboard at ``/paid/`` (isolated from Public)."""
     lb = dict(paid_lb, tier="paid")
     cfg, hubs = rh.site_cfg(lb), ai.hubs_of(lb)
-    brand, o = cfg["brand_name"], cfg["site_origin"]
+    brand = cfg["brand_name"]
     title = _title(brand, "Paid Production Web3 RPC Leaderboard", "Paid Web3 RPC Benchmark")
     desc = _fit([
         f"Independent Paid / Production Tier Web3 RPC benchmark across {len(hubs) or 8} third-party cloud hubs:",
@@ -965,10 +965,12 @@ def render_paid_index_html(paid_lb: dict[str, Any]) -> str:
          "itemListElement": [{"@type": "ListItem", "position": r.get("rank") or i, "name": str(r.get("provider"))}
                              for i, r in enumerate(ranked, 1)]},
     ]}
+    import render_pricing_page as rpp
+    import render_sections as rs
     body = "\n".join([
         rh._header(f"{brand} — Paid / Production Tier", meta),
-        rh._kpis(lb),
-        f'    <div id="tier-paid">\n{rh._tier_sections(lb, anchors=True)}\n    </div>',
+        rs._kpis(lb, lowest_mix_kpi=rpp.lowest_paid_mix_kpi(lb)),
+        f'    <div id="tier-paid">\n{rs._tier_sections(lb, anchors=True, pricing_sec=rpp.render_home_pricing_section(lb))}\n    </div>',
     ])
     return rh._page(title, desc, "/paid/", body, ld, lb=lb, og_image="/og/paid.png", current="/paid/")
 

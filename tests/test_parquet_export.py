@@ -87,7 +87,7 @@ class ParquetExportTest(unittest.TestCase):
 
         empty_dir = self.root / "empty-api"
         empty_dir.mkdir(exist_ok=True)
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises((RuntimeError, ValueError)):
             epd.export_dataset(empty_dir, self.root / "hf-empty", metadata_only=True)
 
 

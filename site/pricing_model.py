@@ -158,9 +158,9 @@ def _provider_entries(cfg: dict[str, Any], catalog: dict[str, Any]) -> list[tupl
 def compute_pricing_catalog(lb: dict[str, Any], cfg: dict[str, Any] | None = None,
                             workloads: dict[str, Any] | None = None) -> dict[str, Any]:
     if cfg is None or workloads is None:
-        import leaderboard  # lazy: leaderboard imports the site renderers at load time
-        cfg = leaderboard.load_config() if cfg is None else cfg
-        workloads = leaderboard.load_workloads() if workloads is None else workloads
+        import site_config as sc
+        cfg = sc.load_config() if cfg is None else cfg
+        workloads = sc.load_workloads() if workloads is None else workloads
     pc = (workloads or {}).get("pricing_catalog") or {}
     mix = pc.get("standard_mix_weights") or dict(DEFAULT_MIX)
     presets = pc.get("workload_presets") or {}
@@ -171,7 +171,8 @@ def compute_pricing_catalog(lb: dict[str, Any], cfg: dict[str, Any] | None = Non
         usd = _num(price.get("usd_per_1m_cu"))
         raw_paid = price.get("has_paid_tier")
         has_paid = bool(raw_paid) if isinstance(raw_paid, bool) else not (conf.get("paid_env_var") is None and usd == 0.0)
-        mu = price.get("method_units") if isinstance(price.get("method_units"), dict) else {}
+        raw_mu = price.get("method_units")
+        mu: dict[str, Any] = raw_mu if isinstance(raw_mu, dict) else {}
         for top_k, mu_k in (("block_number_cu", "eth_blockNumber"), ("eth_call_cu", "eth_call"),
                             ("getlogs_cu_per_call", "eth_getLogs")):
             tv, mv = _num(price.get(top_k)), _num(mu.get(mu_k))
@@ -231,8 +232,10 @@ def compute_method_matrix(rows: list[dict[str, Any]], pc: dict[str, Any] | None)
         paid_prices: list[float] = []
         for r in rows:
             paid = bool(r.get("has_paid_tier", True))
-            mu = r.get("method_units") if isinstance(r.get("method_units"), dict) else {}
-            ms = r.get("method_status") if isinstance(r.get("method_status"), dict) else {}
+            raw_mu = r.get("method_units")
+            mu: dict[str, Any] = raw_mu if isinstance(raw_mu, dict) else {}
+            raw_ms = r.get("method_status")
+            ms: dict[str, Any] = raw_ms if isinstance(raw_ms, dict) else {}
             units = _num(mu.get(mid))
             base_u = _num(mu.get("eth_blockNumber"))
             if base_u is None:

@@ -24,7 +24,7 @@ from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+    sys.path.append(str(SCRIPT_DIR))
 
 import probe_daemon as daemon  # noqa: E402
 

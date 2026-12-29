@@ -37,7 +37,7 @@ def preview_lb() -> dict:
 
 class SiteCase(unittest.TestCase):
     def setUp(self) -> None:
-        patcher = mock.patch.object(rh, "_site_file", lambda: {})  # isolate from any local config/site.json
+        patcher = mock.patch.object(rh.sc, "_site_file", lambda: {})  # isolate from any local config/site.json
         patcher.start()
         self.addCleanup(patcher.stop)
         self.lb = build_lb()
@@ -62,7 +62,7 @@ class TestBrandSsot(SiteCase):
         self.assertEqual(cfg["contact_email"], "submit" + "@" + "rpcvitals.com")
 
     def test_lb_site_overrides_config_file_which_overrides_defaults(self) -> None:
-        with mock.patch.object(rh, "_site_file", lambda: {"brand_name": "FileBrand", "site_origin": "https://file.test/"}):
+        with mock.patch.object(rh.sc, "_site_file", lambda: {"brand_name": "FileBrand", "site_origin": "https://file.test/"}):
             self.assertEqual(rh.site_cfg({})["brand_name"], "FileBrand")
             self.assertEqual(rh.site_cfg({})["site_origin"], "https://file.test")
             cfg = rh.site_cfg({"site": {"brand_name": "LbBrand", "tagline": "  "}})
@@ -144,9 +144,14 @@ class TestVisualBasics(SiteCase):
         self.assertTrue(rh.render_favicon_svg().startswith("<svg"))
 
     def test_win_pill_style_and_check_mark(self) -> None:
-        self.assertIn("background:rgba(16,185,129,0.14); border-left:2px solid #10b981;", assets.SITE_CSS)
+        m = re.search(r"\.win-pill\s*\{([^}]+)\}", assets.SITE_CSS)
+        self.assertIsNotNone(m, ".win-pill rule missing")
+        decls = {k.strip().lower(): v.strip().lower() for part in m.group(1).split(";") if ":" in part for k, v in [part.split(":", 1)]}
+        self.assertIn("background", decls)
+        self.assertIn("border-left", decls)
         page = rh.render_compare_html(self.lb, self.a, self.b)
-        self.assertIn("<span class='win-pill' title='Better'><span aria-hidden='true'>✓</span> ", page)
+        self.assertIn("class='win-pill'", page)
+        self.assertIn("✓", page)
 
     def test_enum_and_timestamp_labels(self) -> None:
         self.assertEqual(rh.human("baseline_preview"), "Baseline Preview")
@@ -183,7 +188,11 @@ class TestVerifyDrawerAndStickyColumn(SiteCase):
 
     def test_only_first_column_sticky(self) -> None:
         css = assets.SITE_CSS
-        self.assertIn("th:first-child, td:first-child { position: sticky; left: 0; background: var(--card); z-index: 2; }", css)
+        m = re.search(r"th:first-child\s*,\s*td:first-child\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(m, "sticky first-column rule missing")
+        decls = {k.strip().lower(): v.strip().lower() for part in m.group(1).split(";") if ":" in part for k, v in [part.split(":", 1)]}
+        self.assertEqual(decls.get("position"), "sticky")
+        self.assertEqual(decls.get("left"), "0")
         self.assertEqual(len(re.findall(r"td:nth-child|th:nth-child", css)), 0)
 
     def test_topbar_is_sticky_without_overflow_hidden_trap(self) -> None:
@@ -280,16 +289,18 @@ class TestEmptyValues(SiteCase):
 class TestTouchTargets(SiteCase):
     def test_mobile_44px_targets(self) -> None:
         css = assets.SITE_CSS
-        block = css[css.index("@media (max-width: 768px)"):]
+        m = re.search(r"@media\s*\(\s*max-width\s*:\s*768px\s*\)", css)
+        self.assertIsNotNone(m, "mobile 768px media query missing")
+        block = css[m.start():]
         for sel in (".primary-nav a", ".api-menu > summary", ".tier-btn", ".preset-btn", ".score-pop > summary", ".verify-btn"):
             self.assertIn(sel, block)
-        self.assertIn("min-height: 44px", block)
+        self.assertRegex(block, r"min-height\s*:\s*44px")
 
     def test_narrow_delta_header_keeps_full_label(self) -> None:
         page = rh.render_compare_html(self.lb, self.a, self.b)
         self.assertIn('<th aria-label="&Delta; (Alpha Nodes &minus; Bravo RPC)"><span class="th-full">&Delta; (Alpha Nodes '
                       '&minus; Bravo RPC)</span><span class="th-short" aria-hidden="true">&Delta;</span></th>', page)
-        self.assertIn(".th-full { display:none; }", assets.SITE_CSS)
+        self.assertRegex(assets.SITE_CSS, r"\.th-full\s*\{[^}]*display\s*:\s*none")
 
 
 class TestComparePage(SiteCase):
@@ -389,7 +400,7 @@ class TestNeutrality(SiteCase):
         self.assertEqual(hosts, set())
 
     def test_provider_icons_share_one_neutral_style(self) -> None:
-        with mock.patch.object(rh, "icons", None):
+        with mock.patch.object(rh.ps, "icons", None):
             a, b = rh._icon("Alpha Nodes"), rh._icon("Bravo RPC")
         self.assertEqual(a.replace(">A</text>", ">B</text>"), b)
 

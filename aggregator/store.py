@@ -29,7 +29,7 @@ from typing import Any, BinaryIO, Callable
 
 _COLLECTOR_DIR = pathlib.Path(__file__).resolve().parent.parent / "collector"
 if str(_COLLECTOR_DIR) not in sys.path:
-    sys.path.insert(0, str(_COLLECTOR_DIR))
+    sys.path.append(str(_COLLECTOR_DIR))
 
 from probe_daemon import _FAST_SECRET_HINT_RE, _redact_obj, contains_secret, make_record_id  # noqa: E402
 

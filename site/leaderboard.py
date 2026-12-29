@@ -14,6 +14,7 @@ import math
 import pathlib
 import shlex
 import statistics
+import sys
 import urllib.parse
 from typing import Any
 
@@ -23,21 +24,17 @@ COLLECTOR_DIR = REPO_ROOT / "collector"
 DEFAULT_CONFIG_PATH = REPO_ROOT / "config" / "providers.example.json"
 DEFAULT_WORKLOADS_PATH = REPO_ROOT / "config" / "workloads.json"
 DEFAULT_SITE_CONFIG_PATH = REPO_ROOT / "config" / "site.json"
-# Brand SSOT fallbacks, used only for keys missing/blank in config/site.json.
-SITE_DEFAULTS: dict[str, str] = {"brand_name": "RPCVitals", "site_origin": "https://rpcvitals.com",
-                                 "contact_email": "submit@rpcvitals.com",
-                                 "public_repo_url": "https://github.com/rpcvitals/rpcvitals"}
-
-import sys  # noqa: E402
 
 for _p in (SITE_DIR, COLLECTOR_DIR):
     if str(_p) not in sys.path:
-        sys.path.insert(0, str(_p))
+        sys.path.append(str(_p))
 
-import render_ai  # noqa: E402
 import sanitizer  # noqa: E402
 import scoring  # noqa: E402
-import workload_probe  # noqa: E402
+import site_config as sc  # noqa: E402
+import workload_cost  # noqa: E402
+
+SITE_DEFAULTS = sc.SITE_DEFAULTS
 
 # scoring.DIMENSION_WEIGHTS key -> render_ai.DIMENSIONS key
 DIM_KEYS: dict[str, str] = {
@@ -63,8 +60,8 @@ RANKING_TEXT = (
     "ranks, ties share a rank); the rest are disclosed with rank=null (rank_status=unranked_low_coverage, provisional).")
 
 
-def utc_now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+def utc_now_iso(fixed_utc: str | None = None) -> str:
+    return sc.utc_now_iso(fixed_utc)
 
 
 def load_json(path: pathlib.Path) -> dict[str, Any]:
@@ -243,7 +240,7 @@ def _from_aggregator(rw: dict[str, Any], pricing: dict[str, dict[str, Any]],
         if gl:
             span = gl.get("block_span")
             reqs = math.ceil(1_000_000 / span) if isinstance(span, int) and span > 0 else None
-            _, usd = workload_probe.estimate_backfill_cost(reqs, pricing.get(name))
+            _, usd = workload_cost.estimate_backfill_cost(reqs, pricing.get(name))
             logs[name] = {"max_block_span": span, "backfill_1m_seconds": gl.get("est_1m_backfill_secs"),
                           "backfill_1m_usd": usd, "requests_1m": reqs, **{k: gl[k] for k in LOGS_STATUS_KEYS if k in gl}}
     return {"deep_archive": deep, "get_logs": logs, "chain_coverage": {}}
@@ -288,7 +285,7 @@ def normalize_probes_status(doc: dict[str, Any], cfg: dict[str, Any]) -> list[di
         reg = regions.get(str(p.get("region_id"))) or {}
         asn = p.get("asn")
         status = p.get("status")
-        if str(status or "").lower() in render_ai.HEALTHY_STATUSES:
+        if str(status or "").lower() in sc.HEALTHY_STATUSES:
             hb_epoch = _parse_iso_epoch(p.get("last_heartbeat_utc"))
             age = _num(p.get("heartbeat_age_secs"))
             if (hb_epoch is not None and ref_epoch is not None and (ref_epoch - hb_epoch) > stale_limit) or (
@@ -358,7 +355,7 @@ def _method_stats(post_all: dict[str, Any], prov: str,
 
 def excluded_public_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     """Config providers with no keyless production endpoint (``demo`` / ``none``): disclosed, never ranked."""
-    return [{"provider": str(p["name"]), "slug": str(p.get("slug") or render_ai.slugify_provider(str(p["name"]))),
+    return [{"provider": str(p["name"]), "slug": str(p.get("slug") or sc.slugify_provider(str(p["name"]))),
              "endpoint_kind": kind, "docs_url": docs_url(p), "endpoint_note": sanitizer.sanitize_text(str(p.get("endpoint_note") or "")),
              "reason": "demo_endpoint_not_production" if kind == "demo" else "no_keyless_public_endpoint"}
             for p in cfg.get("providers") or [] if p.get("name") and (kind := endpoint_kind(p)) != "product"]
@@ -420,7 +417,8 @@ def _provenance(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
-                        workloads: dict[str, Any] | None = None, site: dict[str, Any] | None = None) -> dict[str, Any]:
+                        workloads: dict[str, Any] | None = None, site: dict[str, Any] | None = None,
+                        generated_at_utc: str | None = None) -> dict[str, Any]:
     cfg = cfg if cfg is not None else load_config()
     site = site if site is not None else load_site_config()
     workloads = workloads if workloads is not None else load_workloads()
@@ -480,7 +478,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         same_reg_p95 = ((rel.get("region_p95_ms") or {}).get(primary_fresh_region)
                         if primary_fresh_region else None)
         base_rows.append({
-            "provider": name, "tier": tier, "slug": slugs.get(name) or render_ai.slugify_provider(name),
+            "provider": name, "tier": tier, "slug": slugs.get(name) or sc.slugify_provider(name),
             "docs_url": docs.get(name), "pricing_url": pricing_urls.get(name),
             "endpoint_kind": "product" if public else None,  # demo / none never reach this list on the Public tier
             "measurement_status": "measured" if vals else ("all_probes_failed" if probed else "not_measured"),
@@ -546,10 +544,10 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         "probe_policy": "Independent third-party multi-region cloud vantage points; zero provider-colocated probes.",
         "sample_n_definition": {"provider_row": "Measured hubs count for this provider",
                                 "snapshot_total": "Sum of measured provider-hub observations across all listed providers"},
-        "disclosure": f"{render_ai.DISCLOSURE} {render_ai.reproduce_text(site)}",
+        "disclosure": f"{sc.DISCLOSURE} {sc.reproduce_text(site)}",
         **({"data_provenance": doc["provenance"]} if doc.get("provenance") else {})}
     return {
-        "schema_version": 1, "tier": tier, "generated_at_utc": utc_now_iso(), "site": site,
+        "schema_version": 1, "tier": tier, "generated_at_utc": utc_now_iso(generated_at_utc), "site": site,
         "snapshot_timestamp_utc": doc.get("observed_at") or doc.get("timestamp_utc") or doc.get("snapshot_timestamp_utc"),
         **prov, "sample_n": sum(r["sample_n"] for r in base_rows),
         "methodology": methodology, "providers": base_rows, "excluded_providers": excluded,

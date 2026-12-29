@@ -620,26 +620,6 @@ def compute_freshness_rankings(
     return out
 
 
-def run_freshness_race(
-    providers: list[tuple[str, str]],
-    duration_secs: float = 16.0,
-    interval_secs: float = 0.35,
-    ssh_host: str | None = None,
-    ref_url: str | None = None,
-    mode: str = "http",
-    ws_providers: list[tuple[str, str]] | None = None,
-) -> dict[str, Any]:
-    """Barrier-free head race delegated to ``freshness_engine`` (``mode``: http / ws / dual)."""
-    try:
-        from . import freshness_engine  # type: ignore[attr-defined]
-    except ImportError:  # flat sys.path layout (tests, CLI, daemon)
-        import freshness_engine  # type: ignore[no-redef]
-    return freshness_engine.run_async_freshness_race(
-        providers, duration_secs=duration_secs, interval_secs=interval_secs, mode=mode,
-        ws_providers=ws_providers, ssh_host=ssh_host, ref_url=ref_url,
-    )
-
-
 def _extract_city_map(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
     rows = doc.get("cities")
     if not isinstance(rows, list):

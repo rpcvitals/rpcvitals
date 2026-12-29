@@ -47,7 +47,7 @@ if argv and argv[0].endswith("/collector/probe_daemon.py"):
     d._rpc_post = lambda url, method, params, timeout=20.0: (
         (True, "0x10", None, 5.0) if method == "eth_blockNumber" else (True, "0x0", None, 7.0))
     d.read_ntp_offset_ms = lambda runner=None: 0.25
-    d.lib.run_freshness_race = lambda provs, duration_secs=0: {{"blocks": [{{"block": 16, "rankings": [
+    d.freshness_engine.run_async_freshness_race = lambda provs, duration_secs=0: {{"blocks": [{{"block": 16, "rankings": [
         {{"provider": p, "delta_ms": 0.0}} for p, _u in provs]}}]}}
     sys.exit(d.main(argv[1:]))
 os.execv(sys.executable, [sys.executable] + argv)

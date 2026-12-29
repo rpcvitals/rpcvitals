@@ -8,35 +8,74 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment:
-      name: pypi
-      url: https://pypi.org/p/rpcvitals
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
 
+      - name: Verify tag matches pyproject.toml version
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, sys, tomllib
+          project = tomllib.loads(pathlib.Path("packages/python-sdk/pyproject.toml").read_text(encoding="utf-8"))
+          ver = project["project"]["version"]
+          if os.environ.get("GITHUB_REF_TYPE") == "tag":
+              ref = os.environ.get("GITHUB_REF_NAME", "")
+              expected = f"py-v{ver}"
+              if ref != expected:
+                  sys.exit(f"[FAIL] tag {ref!r} does not match pyproject.toml version {expected!r}")
+          print(f"[PASS] SDK version verified: {ver}")
+          PY
+
       - name: Build and verify Python SDK distributions
         run: |
-          python3 -m pip install --quiet build twine
-          python3 -m build packages/python-sdk --outdir dist-pypi
+          python3 -m pip install --quiet --disable-pip-version-check --require-hashes -r requirements/sdk-build.lock
+          python3 -m build --no-isolation packages/python-sdk --outdir dist-pypi
           twine check dist-pypi/*
+          (cd dist-pypi && sha256sum *.whl *.tar.gz > SHA256SUMS)
           python3 -m venv "$RUNNER_TEMP/pypi-smoke"
           "$RUNNER_TEMP/pypi-smoke/bin/pip" install --quiet dist-pypi/*.whl
           "$RUNNER_TEMP/pypi-smoke/bin/rpcvitals" --help >/dev/null
           "$RUNNER_TEMP/pypi-smoke/bin/python" -c "import rpcvitals; assert rpcvitals.RPCVitalsClient"
 
+      - name: Cache verified distributions for publish job
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: dist-pypi
+          key: pypi-dist-${{ github.sha }}-${{ github.run_id }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/rpcvitals
+    steps:
+      - name: Restore verified distributions
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: dist-pypi
+          key: pypi-dist-${{ github.sha }}-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Verify artifact SHA-256 checksums
+        run: |
+          (cd dist-pypi && sha256sum -c SHA256SUMS)
+          rm -f dist-pypi/SHA256SUMS
+
       - name: Publish distribution to PyPI via OIDC Trusted Publishing
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           packages-dir: dist-pypi/

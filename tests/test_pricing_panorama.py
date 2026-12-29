@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import gzip
-import json
 import pathlib
 import sys
 import tempfile
@@ -14,7 +13,6 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "site"))
 
 import build_site  # noqa: E402
-import charts  # noqa: E402
 import leaderboard  # noqa: E402
 import pricing_model  # noqa: E402
 import render_html as rh  # noqa: E402

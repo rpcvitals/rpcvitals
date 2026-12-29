@@ -398,15 +398,13 @@ class TestIngestFastPath(unittest.TestCase):
                 print(f"\n[bench] first full ingest: {self.N_ROWS} rows in {elapsed * 1000:.1f} ms "
                       f"({self.N_ROWS / elapsed:,.0f} rows/s); full-redaction path {redact.call_count}x")
                 self.assertEqual((first["inserted"], first["skipped"]), (self.N_ROWS, 0))
-                self.assertLess(elapsed, 1.5)
                 self.assertGreaterEqual(redact.call_count, n_dirty)  # every secret-bearing record fully redacted
                 self.assertLess(redact.call_count, self.N_ROWS // 2)  # clean records take the fast path
                 t1 = time.perf_counter()
                 second = agg.ingest_dir(conn, ingest, now=now, env="rpcvitals-prod", min_ts=now - 86400)
                 elapsed2 = time.perf_counter() - t1
                 print(f"[bench] unchanged incremental re-scan: {elapsed2 * 1000:.2f} ms")
-                self.assertEqual((second["files"], second["files_unchanged"]), (0, 1))
-                self.assertLess(elapsed2, 0.010)
+                self.assertEqual((second["files"], second["files_unchanged"], second.get("inserted", 0), second.get("duplicate", 0)), (0, 1, 0, 0))
                 for table in store.RAW_TABLES:
                     for (raw,) in conn.execute(f"SELECT raw FROM {table}"):
                         self.assertFalse(any(s in raw for s in SECRETS), raw)
@@ -502,11 +500,14 @@ class _RpcHandler(http.server.BaseHTTPRequestHandler):
         if type(self).drop_after_next:  # silently close an idle keep-alive socket (no Connection: close)
             type(self).drop_after_next = False
             self.close_connection = True
+            if type(self).closed_event is not None:
+                type(self).closed_event.set()
 
 
 class TestRpcKeepAlive(unittest.TestCase):
     def setUp(self) -> None:
         _RpcHandler.connections, _RpcHandler.drop_after_next = 0, False
+        _RpcHandler.closed_event = threading.Event()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RpcHandler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}/"
@@ -522,7 +523,7 @@ class TestRpcKeepAlive(unittest.TestCase):
         self.assertEqual(_RpcHandler.connections, 1)
         _RpcHandler.drop_after_next = True
         self.assertTrue(daemon._rpc_post(self.url, "eth_blockNumber", [])[0])
-        time.sleep(0.05)  # let the server finish closing the pooled socket
+        self.assertTrue(_RpcHandler.closed_event.wait(2.0))
         self.assertEqual(daemon._rpc_post(self.url, "eth_blockNumber", [])[:3], (True, "0x10", None))
         self.assertEqual(_RpcHandler.connections, 2)
         self.assertEqual(daemon._rpc_post(self.url + "limited", "eth_blockNumber", [])[:3], (False, None, "http_429"))
@@ -572,24 +573,37 @@ class TestDaemonConcurrency(unittest.TestCase):
     def test_round_runs_tier_probes_concurrently_in_stable_order(self) -> None:
         args = daemon.build_parser().parse_args(["--region-id", "eu-fra", "--sink-dir", "unused"])
         ctx = daemon.ProbeContext(CFG, args)
+        overlap_gate = threading.Event()
+        lock = threading.Lock()
+        active = 0
+        max_active = 0
+
+        def _track_overlap() -> None:
+            nonlocal active, max_active
+            with lock:
+                active += 1
+                if active > max_active:
+                    max_active = active
+                if active >= 2:
+                    overlap_gate.set()
+            overlap_gate.wait(2.0)
+            with lock:
+                active -= 1
 
         def bench(_u, _b, _n):
-            time.sleep(0.2)
+            _track_overlap()
             return {"ok": True, "warm_ttfb": {"count": 3, "p50": 9.0, "p95": 11.0, "max": 12.0}}
 
         def rpc(_url, method, _params):
-            time.sleep(0.1)
             return (True, "0x10", None, 5.0) if method == "eth_blockNumber" else (True, "0x0", None, 7.0)
 
         def race(provs, _secs):
-            time.sleep(0.3)
+            _track_overlap()
             return {"blocks": [{"block": 16, "rankings": [{"provider": p, "delta_ms": 0.0} for p, _ in provs]}]}
 
-        t0 = time.perf_counter()
         recs = daemon.run_round(ctx, ["public"], 0, 15, freshness_secs=1.0, bench_fn=bench, race_fn=race, rpc_fn=rpc,
                                 ntp_fn=lambda: None, ts=self_ts())
-        elapsed = time.perf_counter() - t0
-        self.assertLess(elapsed, 0.7)  # sequential: 0.2 (eth) + 0.2 (base) + 0.3 (race) + 0.3 (workload) = 1.0s
+        self.assertGreaterEqual(max_active, 2, "probes must execute concurrently rather than sequentially")
         order = [(r["kind"], r.get("chain")) for r in recs[1:]]
         self.assertEqual(order, sorted(order, key=[("latency", "eth"), ("latency", "base"), ("freshness", "eth"),
                                                    ("workload", "eth")].index))

@@ -24,8 +24,9 @@ from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+    sys.path.append(str(SCRIPT_DIR))
 
+import freshness_engine  # noqa: E402
 import probe_lib as lib  # noqa: E402
 import sanitizer  # noqa: E402  - hard dependency (NR-06): nothing leaves the process unsanitized
 import workload_probe  # noqa: E402
@@ -293,7 +294,7 @@ def cmd_freshness_race(args: argparse.Namespace) -> int:
         configured = [(str(p["name"]), str(p[ws_key])) for p in cfg.get("providers") or []
                       if p.get("name") in names and p.get(ws_key)]
         ws_providers = configured or None  # None -> derive wss:// from each HTTP endpoint
-    res = lib.run_freshness_race(
+    res = freshness_engine.run_async_freshness_race(
         providers=providers,
         duration_secs=args.duration,
         interval_secs=args.interval,

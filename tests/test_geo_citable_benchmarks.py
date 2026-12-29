@@ -23,7 +23,6 @@ import leaderboard
 import pricing_model
 import render_ai
 import render_citable
-import render_html
 
 BASELINE = ROOT / "data" / "baselines" / "2026-12-18-baseline-v1.json"
 CONFIG = ROOT / "config" / "providers.example.json"

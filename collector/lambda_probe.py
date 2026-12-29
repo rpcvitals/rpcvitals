@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
-import math
 import os
 import pathlib
 import sys
@@ -22,7 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent if (HERE.parent / "config").is_dir() else HERE
 for p in (HERE, ROOT / "collector"):
     if p.is_dir() and str(p) not in sys.path:
-        sys.path.insert(0, str(p))
+        sys.path.append(str(p))
 
 import probe_daemon as daemon  # noqa: E402
 import probe_lib as lib  # noqa: E402

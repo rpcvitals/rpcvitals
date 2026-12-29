@@ -15,7 +15,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "site"))
 
 import build_site  # noqa: E402
-import render_ai as ai  # noqa: E402
 
 
 class TestAgentSeoDiscovery(unittest.TestCase):

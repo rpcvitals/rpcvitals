@@ -25,11 +25,12 @@ from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+    sys.path.append(str(SCRIPT_DIR))
 
 import http_pool  # noqa: E402
 import probe_lib as lib  # noqa: E402
 import sanitizer  # noqa: E402
+from workload_cost import estimate_backfill_cost  # noqa: E402, F401
 
 DEFAULT_WORKLOADS_PATH = SCRIPT_DIR.parent / "config" / "workloads.json"
 DEFAULT_SPAN_LADDER = [10, 100, 500, 1000, 2000, 5000, 10000]
@@ -291,30 +292,6 @@ def probe_deep_archive(url: str, probes: list[dict[str, Any]], timeout: float = 
         "failure_reasons": dict(sorted(reasons.items())),
         "details": details,
     }
-
-
-def estimate_backfill_cost(
-    requests: int | None, pricing_entry: dict[str, Any] | None, blocks: int | None = None, logs: int | None = None,
-) -> tuple[float | None, float | None]:
-    """Return (total_cu, usd) for a getLogs backfill; (None, None) whenever the bill cannot be computed.
-
-    Supports per-call (``getlogs_cu_per_call`` x ``archive_cu_multiplier``), per-block (``getlogs_cu_per_block``)
-    and per-log (``getlogs_cu_per_log``) billing so span-sized or result-sized pricing is not mis-modelled.
-    """
-    if not requests or not pricing_entry:
-        return None, None
-    usd_per_1m = pricing_entry.get("usd_per_1m_cu")
-    per_call = pricing_entry.get("getlogs_cu_per_call")
-    per_block, per_log = pricing_entry.get("getlogs_cu_per_block"), pricing_entry.get("getlogs_cu_per_log")
-    if usd_per_1m is None or (per_call is None and per_block is None and per_log is None):
-        return None, None
-    if (per_block is not None and blocks is None) or (per_log is not None and logs is None):
-        return None, None
-    mult = pricing_entry.get("archive_cu_multiplier")
-    mult = 1.0 if mult is None else float(mult)
-    total_cu = float(requests) * float(per_call or 0) * mult
-    total_cu += float(blocks or 0) * float(per_block or 0) + float(logs or 0) * float(per_log or 0)
-    return round(total_cu, 1), round(total_cu * float(usd_per_1m) / 1_000_000.0, 6)
 
 
 def validate_getlogs_result(
