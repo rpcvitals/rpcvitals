@@ -2,7 +2,7 @@ name: Daily Hugging Face Parquet Snapshot
 
 on:
   schedule:
-    - cron: "30 0 * * *"
+    - cron: "35 0 * * *"
   workflow_dispatch:
 
 permissions:
