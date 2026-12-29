@@ -14,7 +14,7 @@ from fractions import Fraction
 from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-for sub in ("", "collector", "site"):
+for sub in ("", "collector", "site", "tests"):
     sys.path.insert(0, str(REPO_ROOT / sub))
 
 import leaderboard  # noqa: E402
@@ -25,9 +25,12 @@ import render_seo_pages as seo  # noqa: E402
 import scoring  # noqa: E402
 from aggregator import run_aggregator as agg  # noqa: E402
 from aggregator import store  # noqa: E402
+from quorum_fixtures import online_probes  # noqa: E402
 
 CONFIG_PATH = REPO_ROOT / "config" / "providers.example.json"
 CFG = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+# These cases score one or two hubs on purpose; the regional quorum itself is covered by test_global_ranking_quorum.
+CFG["ranking_quorum"] = {"min_regions": 1, "min_continents": 1, "min_provider_regions": 1}
 REGIONS = CFG["probe_regions"]
 R0, R1 = REGIONS[0], REGIONS[1]
 # Provider names come from the config SSOT, never hardcoded (NR-03).
@@ -204,6 +207,7 @@ def _doc(**rel: object) -> dict:
     """Aggregate snapshot whose PA head deltas are 10 / 20 / 30 ms in R0 (most races) and 990 ms twice in R1."""
     base = {"samples": 9, "success_rate": 1.0, "error_rate": 0.0, "p50_ms": 20.0, "p95_ms": 45.0, "error_breakdown": {}}
     return {"kind": "aggregate_snapshot", "tier": "public", "timestamp_utc": "2026-12-30T00:00:00Z",
+            "probes_status": online_probes(CFG, "2026-12-30T00:00:00Z"),
             "competitor_8hub_post_p50_ms": {R0["city"]: {PA: 20.0, PB: 30.0, PC: None}, R1["city"]: {PA: 200.0, PB: 40.0, PC: None}},
             "reliability_24h": {PA: {**base, **rel}, PB: base, PC: {**base, "success_rate": 0.0, "p50_ms": None, "p95_ms": None,
                                                                    "request_attempts": 36, "request_successes": 0}},
@@ -295,6 +299,9 @@ class TestRequestEvidenceVerdicts(unittest.TestCase):
         # Fresh heads plus the other measured dimensions: a latency wrongly scored 0 would lift coverage above 60%.
         snap["freshness_race_eu"] = {"eth_mainnet_samples": [
             {"block": i, "region_id": R0["id"], "deltas_ms": {PA: 0.0, PB: 5.0}} for i in range(3)]}
+        # The hub itself is healthy: it is online and answered another provider.
+        snap["probes_status"] = online_probes(CFG, store.utc_iso(NOW))
+        snap["competitor_8hub_post_p50_ms"].setdefault(R0["city"], {})[PB] = 30.0
         lb = leaderboard.compute_leaderboard(snap, cfg=CFG)
         json.dumps([snap, lb], allow_nan=False)  # exactly how the publisher serializes: must never raise
         return snap, next(r for r in lb["providers"] if r["provider"] == PA)

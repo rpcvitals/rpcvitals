@@ -38,6 +38,14 @@ def _tls13_ctx() -> ssl.SSLContext:
     return ctx
 
 
+def region_violation(region_id: str, records: list[Any]) -> str | None:
+    """Why ``records`` cannot be published as ``region_id``, or ``None``. One foreign record rejects the whole response:
+    a function that answers for another region would otherwise count as an extra independent vantage point."""
+    if any(not isinstance(rec, dict) for rec in records):
+        return "malformed_record"
+    return None if all(rec.get("region_id") == region_id for rec in records) else "region_mismatch"
+
+
 def invoke_one(region_id: str, url: str, token: str, timeout: float = 65.0,
                ctx: ssl.SSLContext | None = None) -> tuple[str, list[dict[str, Any]] | None, str | None]:
     parsed = urllib.parse.urlsplit(url)
@@ -65,6 +73,10 @@ def invoke_one(region_id: str, url: str, token: str, timeout: float = 65.0,
         return region_id, None, f"{type(exc).__name__}"
     if not isinstance(payload, dict) or not payload.get("ok") or not isinstance(payload.get("records"), list):
         return region_id, None, "invalid_payload"
+    if payload.get("region_id") != region_id:
+        return region_id, None, "region_mismatch"
+    if violation := region_violation(region_id, payload["records"]):
+        return region_id, None, violation
     return region_id, payload["records"], None
 
 
@@ -83,10 +95,12 @@ def run_all(urls: dict[str, str], token: str, sink_dir: pathlib.Path, *, timeout
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(urls))) as pool:
         fut_to_rid = {pool.submit(fn, rid, url, token, timeout): rid for rid, url in sorted(urls.items())}
         for fut in concurrent.futures.as_completed(fut_to_rid):
+            rid = fut_to_rid[fut]  # the configured target, never a region name echoed by the response
             try:
-                rid, records, err = fut.result()
+                _echoed, records, err = fut.result()
             except Exception as exc:  # noqa: BLE001 — isolate any single-region failure
-                rid, records, err = fut_to_rid[fut], None, type(exc).__name__
+                records, err = None, type(exc).__name__
+            err = err or region_violation(rid, records or [])
             if err or not records:
                 fail_count += 1
                 print(f"[warn] lambda region={rid} failed: {err or 'empty_records'}", file=sys.stderr)

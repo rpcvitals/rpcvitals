@@ -89,10 +89,33 @@ jobs:
           }
           if any(not v for v in ts_map.values()) or len(set(ts_map.values())) != 1:
               sys.exit(f"[FAIL] batch snapshot mismatch across endpoints: {ts_map}")
+
+          def age_secs(raw):
+              try:
+                  at = dt.datetime.fromisoformat(str(raw or "").strip().replace("Z", "+00:00"))
+              except ValueError:
+                  return None
+              return (dt.datetime.now(dt.timezone.utc) - (at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc))).total_seconds()
+
+          # A DOI is permanent: never archive a stalled site, whatever its other endpoints or chains still refresh.
+          max_age_secs = 48 * 3600
+          for label, raw in (("snapshot", ts_map["leaderboard"]), ("ethereum", lb.get("latest_valid_eth_utc"))):
+              age = age_secs(raw)
+              if age is None or not -300 <= age <= max_age_secs:
+                  sys.exit(f"[FAIL] expired_{label}(age_secs={age}, max={max_age_secs})")
           providers = lb.get("providers") or []
           online = sum(1 for p in (pb.get("probes") or []) if p.get("status") in ("online", "ok", "healthy"))
-          if len(providers) < 3 or online < 1:
-              sys.exit(f"[FAIL] snapshot guard tripped: providers={len(providers)} online_probes={online}")
+          # Same rule as the live publish guard: a paused ranking is archived as such, missing data never is.
+          ranking = lb.get("global_ranking") or {}
+          status = ranking.get("status")
+          ranked = [p for p in providers if p.get("rank") is not None]
+          measured = [p for p in providers if any(v is not None for v in (p.get("hubs_ms") or {}).values())]
+          if status not in ("active", "paused") or not measured or (status == "active" and len(ranked) < 3):
+              sys.exit(f"[FAIL] snapshot guard tripped: global_ranking={status} measured={len(measured)} ranked={len(ranked)}")
+          coverage = (f"{ranking.get('verified_regions')}/{ranking.get('required_regions')} regions, "
+                      f"{ranking.get('distinct_continents')}/{ranking.get('required_continents')} continents verified")
+          ranking_note = (f"active, {len(ranked)} ranked ({coverage})" if status == "active"
+                          else f"paused, per-region measurements only, no global ranks ({coverage})")
 
           out_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "release-out"
           out_dir.mkdir(parents=True, exist_ok=True)
@@ -121,7 +144,8 @@ jobs:
               f"## RPCVitals Open Benchmark Snapshot ({tag})\n\n"
               f"- **Snapshot UTC**: `{snap_ts}`\n"
               f"- **Online Third-Party Probes**: `{online}/{len(pb.get('probes') or [])}`\n"
-              f"- **Measured Public Providers**: `{len(providers)}`\n"
+              f"- **Global Ranking**: {ranking_note}\n"
+              f"- **Measured Public Providers**: `{len(measured)}`\n"
               f"- **Data License**: CC-BY-4.0\n"
               f"- **Live Dashboard**: https://rpcvitals.com\n"
               f"- **Atomic Citations**: https://rpcvitals.com/api/citable.json\n",

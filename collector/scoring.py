@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 MetricValue = float | Literal["failed", "inconclusive"] | None
 
-METHODOLOGY_VERSION = "2026-12-30.v3"  # v3: exact pooled request quantiles, same-region Total Data Freshness
+METHODOLOGY_VERSION = "2026-12-30.v4"  # v4: regional quorum for global ranks, failed hubs count at the worst latency anchor
 NEUTRAL_PRIOR = 50.0  # published constant; never tuned per cohort (no cohort medians, no free-riding)
 MIN_RANK_COVERAGE = 0.60
 FAILED = "failed"  # JSON-safe sentinel: the provider was probed and failed -> the metric scores 0
@@ -58,6 +58,9 @@ ANCHORS: dict[str, tuple[float, float, str]] = {
     "backfill_cost_usd": (1.0, 500.0, "log"),
     "chains_supported": (50.0, 1.0, "log"),
 }
+# A verified hub where every request to a provider failed is scored as the worst latency anchor (2000 ms), above the P50
+# worst anchor on purpose: losing a far-away hub can never improve a provider's score. Never published as a latency.
+HUB_FAILURE_PENALTY_MS = max(ANCHORS["latency_p50_ms"][1], ANCHORS["latency_p95_ms"][1])
 
 # Both Public and Paid tiers apply all 6 published dimensions uniformly; community public-only or
 # quote-only providers without a verified commercial price shrink neutrally to NEUTRAL_PRIOR (50).
@@ -303,15 +306,20 @@ def rank_sort_key(row: dict[str, Any]) -> tuple[bool, float]:
 
 
 def compute_six_dim_scores(
-    providers_metrics: list[dict[str, Any]], weights: dict[str, float] | None = None
+    providers_metrics: list[dict[str, Any]], weights: dict[str, float] | None = None,
+    admitted: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Score every provider; rankable rows get competition ranks by ``overall_score`` desc.
 
     Provisional rows (coverage below ``MIN_RANK_COVERAGE``) and rows with no measurement at all get
     ``rank = None`` and are listed last, so they are disclosed rather than silently dropped. Equal
     scores share a rank; ``provider`` only orders the display within a tie.
+    With ``admitted`` given, any other provider is scored but provisional, and leaves no gap in the ranks.
     """
     rows = [score_provider(m, weights) for m in providers_metrics or [] if isinstance(m, dict)]
+    for row in rows:
+        if admitted is not None and row["provider"] not in admitted:
+            row.update(rankable=False, provisional=True)
     rows.sort(key=lambda r: (*rank_sort_key(r), r["provider"]))
     assign_competition_ranks(rows)
     return rows

@@ -13,13 +13,16 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "site"))
+sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import build_site as site_gen  # noqa: E402
 import leaderboard  # noqa: E402
 import sanitizer  # noqa: E402
 import scoring  # noqa: E402
+from quorum_fixtures import online_probes  # noqa: E402
 
 HUBS = ["Frankfurt", "Ashburn", "San Jose", "Singapore", "Tokyo", "Seoul", "Sydney", "Sao Paulo"]
+CONTINENTS = ["EU", "NA", "NA", "AS", "AS", "AS", "OC", "SA"]
 # Fake secrets are assembled at runtime so no literal ever looks like a credential.
 FAKE_KEY = "k_" + "secret_wave_b_987654"
 FAKE_BEARER = "tok" + "en_wave_b_abcdef123456"
@@ -40,7 +43,8 @@ def _cfg() -> dict:
         {"name": "Zeta Down", "slug": "zeta", "public_eth_url": _url("zeta")},  # probed, every probe failed
         {"name": "Eta Quiet", "slug": "eta", "public_eth_url": _url("eta")},  # configured, never probed
     ]
-    return {"probe_regions": [{"id": f"r{i}", "city": c} for i, c in enumerate(HUBS)], "providers": providers}
+    return {"probe_regions": [{"id": f"r{i}", "city": c, "continent": CONTINENTS[i]} for i, c in enumerate(HUBS)],
+            "providers": providers}
 
 
 def _snapshot(tier: str = "public") -> dict:
@@ -53,6 +57,7 @@ def _snapshot(tier: str = "public") -> dict:
     return {
         "tier": tier, "timestamp_utc": "2026-12-18T00:00:00Z", "collection_mode": "probe_fleet_aggregate",
         "observed_at": "2026-12-18T00:00:00Z", "window_hours": 24,
+        "probes_status": online_probes(_cfg(), "2026-12-18T00:00:00Z"),
         "competitor_8hub_post_p50_ms": matrix, "freshness_race_eu": {"eth_mainnet_samples": race},
         "reliability_24h": {"Alpha Node": tail, "Beta Mesh": tail, "Zeta Down": {
             "samples": 8, "request_attempts": 32, "request_successes": 0, "success_rate": 0.0, "error_rate": 1.0}},
@@ -295,7 +300,8 @@ class TestBuildSite(unittest.TestCase):
                 "headers": {"Authorization": "Bearer " + FAKE_BEARER}, "deltas_ms": {"Delta Demo": 1.0, "Beta Mesh": 2.0}}
         lines = [json.dumps(good), "not json", json.dumps([1, 2]),
                  json.dumps(dict(good, tier="paid")), json.dumps(dict(good, provider="Delta Demo")),
-                 json.dumps({"kind": "heartbeat", "region": "r0", "source": "snapshot_reconstruction"})]
+                 json.dumps({"kind": "heartbeat", "region": "r0"}), json.dumps({"kind": "heartbeat", "tier": "paid", "region": "r0"}),
+                 json.dumps({"kind": "heartbeat", "tier": "public", "region": "r0", "source": "snapshot_reconstruction"})]
         ev = self.tmp / "evidence.jsonl"
         ev.write_text("\n".join(lines) + "\n", encoding="utf-8")
         site_gen.build_site(self.snap, self.out, self.cfg, evidence=ev)

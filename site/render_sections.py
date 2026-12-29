@@ -164,7 +164,9 @@ def render_pareto_svg(providers: list[dict[str, Any]], width: int = SVG_W, heigh
         f'<text x="18" y="{mt + ph / 2:.0f}" fill="{SVG_MUTED}" {font} text-anchor="middle" '
         f'transform="rotate(-90 18 {mt + ph / 2:.0f})">{esc(y_label)}</text>'
     )
-    front = pareto_front(pts)
+    # Dots sit at the measured P50; a row the scored verdict already ruled out (a failed hub) never joins the drawn frontier.
+    ruled_out = {str(r.get("provider") or r.get("name") or "?") for r in providers if r.get("is_pareto_optimal") is False}
+    front = pareto_front([p for p in pts if p["name"] not in ruled_out])
     front_names = {p["name"] for p in front}
     if len(front) > 1:
         coords = " ".join(f"{sx(p['x']):.1f},{sy(p['y']):.1f}" for p in front)
@@ -237,18 +239,21 @@ def _score_pop(lb: dict[str, Any], r: dict[str, Any]) -> str:
 def _toolbar(lb: dict[str, Any], tid: str) -> str:
     opts = "".join(f"<option value='{esc(c)}'>{esc(chain_label(c))}</option>" for c in all_chains(lb))
     tier_w = {k: w for k, _, w in _tier_dims(lb)}
-    btns = "".join(
-        f'<button class="preset-btn" type="button" data-preset="{k}" '
-        f'data-weights="{esc(json.dumps(tier_w if k == "balanced" else w))}" '
-        f'aria-pressed="{"true" if k == "balanced" else "false"}">{esc(label)}</button>'
-        for k, label, w in PRESETS
-    )
+    presets = "<p class='note preset-note'>The chain filter hides providers without that chain.</p>"
+    if not ai.ranking_paused(lb):  # a paused snapshot publishes no dimension scores to re-weight
+        presets = "<span class='meta'>Weights</span>" + "".join(
+            f'<button class="preset-btn" type="button" data-preset="{k}" '
+            f'data-weights="{esc(json.dumps(tier_w if k == "balanced" else w))}" '
+            f'aria-pressed="{"true" if k == "balanced" else "false"}">{esc(label)}</button>'
+            for k, label, w in PRESETS
+        ) + (
+            "<p class='note preset-note'>Preview only &mdash; official ranking unchanged. Presets re-weight the published "
+            "6-dim scores in your browser and the chain filter hides providers without that chain.</p>"
+        )
     return (
         f"<div class='toolbar' data-target='{tid}' role='group' aria-label='Preview controls'>"
         f"<label class='meta' for='chain-{tid}'>Chain</label><select id='chain-{tid}' class='chain-select'>"
-        f"<option value='all'>All chains</option>{opts}</select><span class='meta'>Weights</span>{btns}"
-        "<p class='note preset-note'>Preview only &mdash; official ranking unchanged. Presets re-weight the published "
-        "6-dim scores in your browser and the chain filter hides providers without that chain.</p></div>"
+        f"<option value='all'>All chains</option>{opts}</select>{presets}</div>"
     )
 
 
@@ -262,6 +267,7 @@ def _main_table(lb: dict[str, Any], anchor: bool) -> str:
         else (f"1/{n}-Hub ({m_hubs[0]}) P50" if m == 1 else (f"{m}/{n}-Hub Avg / P50" if m < n else f"{n}-Hub Avg / P50"))
     )
     base, tid, trs = "/paid/compare/" if paid else "/compare/", f"lb-{tier}", []
+    paused = ai.ranking_paused(lb)
     for i, r in enumerate(lb.get("providers") or [], 1):
         m_meta, name, dims = ai.provider_meta(lb, r), str(r.get("provider")), r.get("scores") or {}
         dj = json.dumps({k: ai.num(dims.get(k)) for k in _DIM_KEYS if ai.num(dims.get(k)) is not None})
@@ -281,7 +287,7 @@ def _main_table(lb: dict[str, Any], anchor: bool) -> str:
         )
         mix_cell = paid_mix_cell(r)
         trs.append(
-            f"<tr data-q=\"{esc(name)}\" data-rank=\"{i}\" data-dims=\"{esc(dj)}\" data-chains=\"{esc(chains)}\">"
+            f"<tr data-q=\"{esc(name)}\" data-rank=\"{'' if paused else i}\" data-dims=\"{esc(dj)}\" data-chains=\"{esc(chains)}\">"
             f"<td{_dv(m_meta['rank'])}>{_prov_cell(lb, r, link=not paid)}</td><td{_dv(ai.provider_score(r))}><span class='score-cell'>"
             f"{_stack_svg(dims, lb)}{_score_pop(lb, r)}<span class='pv' hidden></span></span></td>{mix_cell}{c}"
             f"<td{_dv(r.get('global_hub_p50_ms' if m <= 1 else 'global_hub_avg_ms'))}>{lat_cell}</td>"
@@ -303,6 +309,7 @@ def _main_table(lb: dict[str, Any], anchor: bool) -> str:
     ]
     return _section(
         "1. 6-Dim Composite Leaderboard",
+        f"<p class='note rank-paused'>{esc(ai.ranking_notice(lb))} Providers are listed alphabetically.</p>" if paused else
         f"<p class='note'>Weights: {esc(weights)}. Hover, tap or focus a score for its 6-dim breakdown (bar segments "
         "use the same order); click a column header to sort; tick two providers to compare them. Rows below "
         f"{int(scoring.MIN_RANK_COVERAGE * 100)}% measured coverage are provisional and unranked.</p>",
@@ -315,9 +322,11 @@ def _main_table(lb: dict[str, Any], anchor: bool) -> str:
 
 
 def _kpis(lb: dict[str, Any], lowest_mix_kpi: tuple[str, str] | None = None) -> str:
-    rows = lb.get("providers") or []
-    pool = [r for r in rows if not ai.provider_meta(lb, r)["provisional"]] or rows
+    """Headline cards. Only formally ranked rows can lead one: with none, the card stays empty instead of promoting a row."""
+    pool = [r for r in lb.get("providers") or [] if not ai.provider_meta(lb, r)["provisional"]]
     out = [_card("Lowest Paid $/1M Mix", *lowest_mix_kpi)] if lowest_mix_kpi else []
+    if ai.ranking_paused(lb):
+        return "    <div class='kpis'>" + "".join(out) + _card("Global Ranking", "Paused", esc(ai.ranking_notice(lb))) + "</div>"
     for label, fn, sign, unit in (
         ("Fastest Global P50", lambda r: r.get("global_hub_p50_ms"), 1, " ms"),
         ("Freshest Block Data", lambda r: r.get("total_data_freshness_ms"), 1, " ms"),
@@ -428,6 +437,10 @@ def _workload_section(lb: dict[str, Any], anchor: bool) -> str:
 
 def _pareto_section(lb: dict[str, Any]) -> str:
     rows = lb.get("providers") or []
+    title, attrs = "5. Latency &times; Cost Pareto Frontier", " class='pareto'"
+    if ai.ranking_paused(lb):
+        return _section(title, f"<p class='note pareto-public-note'>{esc(ai.ranking_notice(lb))} "
+                        "<a href=\"/pricing/\">Compare published effective $/1M requests &rarr;</a></p>", attrs=attrs)
     has_priced = any(r.get("is_pareto_optimal") is not None for r in rows) or ai.is_paid(lb.get("tier"))
     note = (
         "<p class='note'>Lower-left is better: measured P50 latency vs verified published effective $/1M requests. "
@@ -438,7 +451,7 @@ def _pareto_section(lb: dict[str, Any]) -> str:
         else "<p class='note pareto-public-note'>No verified paid list prices in this snapshot. <a href=\"/pricing/\">Compare published "
         "effective $/1M requests, CU math &amp; full TCO across all providers &rarr;</a></p>"
     )
-    return _section("5. Latency &times; Cost Pareto Frontier", note, attrs=" class='pareto'")
+    return _section(title, note, attrs=attrs)
 
 
 def _race_section(lb: dict[str, Any]) -> str:
@@ -461,7 +474,8 @@ def _race_section(lb: dict[str, Any]) -> str:
             f"<tr><td{_dv(s.get('block'))}>#{esc(s.get('block'))}</td><td class='l'>{esc(s.get('leader')) or NA}</td>{tds}"
             f"<td class='l'>{_time(s.get('slot_timestamp'))}</td></tr>"
         )
-    head = [_sort_th("Block"), _sort_th("Leader (#1)", "l")] + [_sort_th(f"&Delta; {esc(p)}") for p in provs]
+    leader = "First Seen" if ai.ranking_paused(lb) else "Leader (#1)"
+    head = [_sort_th("Block"), _sort_th(leader, "l")] + [_sort_th(f"&Delta; {esc(p)}") for p in provs]
     return _section(title, _table(head + ["<th class='l'>Slot Time (UTC)</th>"], trs), NA_FOOTNOTE)
 
 

@@ -128,6 +128,10 @@ def _weights_text(lb: dict[str, Any]) -> str:
     return ", ".join(f"{label} {_pct(paid.get(sk))}" for sk, label, _ in _dims())
 def _mode(lb: dict[str, Any]) -> str:
     return rh.human(ai.collection_mode(lb))
+def _quorum_rule(lb: dict[str, Any]) -> str:
+    return str(((lb.get("methodology") or {}).get("ranking_quorum") or {}).get("rule") or "")
+def _hub_scope(lb: dict[str, Any]) -> str:
+    return "Measured" if ai.ranking_paused(lb) else "Global"  # too few regions never add up to a global figure
 def _rows(lb: dict[str, Any]) -> list[dict[str, Any]]:
     return list(lb.get("providers") or [])
 def _provider_commands(lb: dict[str, Any], cli: str, slug: str = "") -> list[str]:
@@ -361,8 +365,10 @@ def render_compare_index_body(lb: dict[str, Any]) -> tuple[int, list[str]]:
     except Exception:
         pass
 
-    # 2. Above-the-fold spotlight head-to-head charts (#1 vs #2 by official rank)
-    if len(measured_rows) >= 2 and rh.charts is not None:
+    # 2. Above-the-fold spotlight head-to-head charts (#1 vs #2 by official rank, so none while the ranking is paused)
+    if ai.ranking_paused(lb):
+        blocks.append(rh._section("2. Global Ranking Status", _p(rh.esc(ai.ranking_notice(lb)))))
+    elif len(measured_rows) >= 2 and rh.charts is not None:
         sa, sb = ai.canonical_pair(measured_rows[0], measured_rows[1])
         na, nb = str(sa.get("provider")), str(sb.get("provider"))
         slug_top = ai.compare_slug(na, nb)
@@ -467,7 +473,7 @@ def render_home_faq_section(lb: dict[str, Any], cfg: dict[str, Any]) -> tuple[st
          f"cost). Dimension weights: {_weights_text(lb)}. Efficiency & Value uses verified published effective $/1M requests "
          f"and chain breadth across both tiers; quote-only and community public-only endpoints shrink to a fixed neutral prior of "
          f"{ai.fmt(sm['prior'])} instead of being renormalised away, a failed metric scores 0, and only providers with at least "
-         f"{ai.fmt(ai.num(sm['min_cov']) * 100)}% measured coverage are ranked."), ("Where do the probes run and what exactly do they measure?",
+         f"{ai.fmt(ai.num(sm['min_cov']) * 100)}% measured coverage are ranked. {_quorum_rule(lb)}".rstrip()), ("Where do the probes run and what exactly do they measure?",
          f"The probe network covers {len(hubs) or 8} cities ({', '.join(hubs) or 'eight global hubs'}) on mainstream third-party "
          "public clouds, never inside any benchmarked provider's own facility. Every sample is a real JSON-RPC POST whose body "
          "must be a JSON object with a result and no error; HTTP OPTIONS is never used for ranking. "
@@ -512,9 +518,9 @@ def build_home_json_ld(lb: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
         {"@type": "SoftwareSourceCode", **src_id, "name": f"{brand} Open-Source Benchmark Engine",
          "codeRepository": repo, "license": f"{repo}/blob/main/LICENSE",
          "programmingLanguage": ["Python", "JavaScript"], "creator": org}, ds,
-        {"@type": "ItemList", "@id": o + "/#providers", "name": f"{brand} {lb.get('tier', 'public')} tier providers "
+        *([] if ai.ranking_paused(lb) else [{"@type": "ItemList", "@id": o + "/#providers", "name": f"{brand} {lb.get('tier', 'public')} tier providers "
          "(published leaderboard order; provisional rows follow ranked rows)", "numberOfItems": len(items),
-         "itemListOrder": "https://schema.org/ItemListOrderAscending", "itemListElement": items},
+         "itemListOrder": "https://schema.org/ItemListOrderAscending", "itemListElement": items}]),
         cli_node,
         {"@type": "SoftwareApplication", "@id": o + "/#mcp", "name": f"{brand} Hosted MCP (/mcp)",
          "applicationCategory": "DeveloperApplication", "operatingSystem": "Any (HTTPS, JSON-RPC 2.0)", "url": o + "/mcp",
@@ -562,7 +568,8 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
            f"measured shrinks to the fixed neutral prior of {prior} instead of being renormalised away, which would reward low "
            f"coverage. The interval [score_lo, score_hi] bounds the unmeasured share. Only providers with at least {min_cov}% "
            "measured coverage are ranked; the rest are published as provisional. Ranks are competition ranks: equal scores "
-           "share a rank and names never break ties."),
+           f"share a rank and names never break ties. {rh.esc(_quorum_rule(lb))} "
+           + rh.esc(str(((lb.get("methodology") or {}).get("scoring") or {}).get("hub_failure") or ""))),
         rh._table(["<th class='l'>Metric</th>", "Best (100)", "Worst (0)", "Scale"], anchor_rows))
     probes = [p for p in lb.get("probes_status") or [] if isinstance(p, dict)]
     probe_rows = [f"<tr><td><strong>{rh.esc(p.get('city'))}</strong></td>" + "".join(
@@ -751,7 +758,7 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
     eff, raw = r.get("effective_weights") or {}, r.get("dimension_scores") or {}
     kpis = "".join(rh._card(h, v, s) for h, v, s in [
         ("6-Dim Score", rh._val(score), f"{rh.esc(ai.rank_label(m))} &middot; range {rh.esc(ai.score_range(m))}"),
-        ("Global Hub P50", rh._val(p50, " ms"), f"Avg {rh._val(r.get('global_hub_avg_ms'), ' ms')} &middot; {tail}"),
+        (f"{_hub_scope(lb)} Hub P50", rh._val(p50, " ms"), f"Avg {rh._val(r.get('global_hub_avg_ms'), ' ms')} &middot; {tail}"),
         ("Total Data Freshness", rh._val(r.get("total_data_freshness_ms"), " ms"), f"Coverage {rh._val(m['coverage_pct'], '%')}"),
         ("Deep Archive", rh._val(w.get("success_pct"), "%"), f"getLogs span {rh._val(w.get('max_block_span'))}")])
     status = (_p(f"<strong>Not ranked in the {rh.esc(lb.get('tier', 'public'))} tier:</strong> {rh.esc(rh.human(excl['kind_label']))}"
@@ -808,7 +815,7 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
         vs_rows.append(f"<tr><td>{rh._prov_cell(lb, x)}</td><td>{rh._val(ai.provider_score(x))}</td>"
                        f"<td>{rh._val(x.get('global_hub_p50_ms'), ' ms')}</td><td class='l'>{link}</td></tr>")
     vs_sec = rh._section("Head-to-Head With Every Other Provider", rh._table(
-        ["Provider", "6-Dim Score", "Global P50", "<th class='l'>Comparison</th>"], vs_rows)) if vs_rows else ""
+        ["Provider", "6-Dim Score", f"{_hub_scope(lb)} P50", "<th class='l'>Comparison</th>"], vs_rows)) if vs_rows else ""
     cmd = r.get("verify_curl")
     examples = _provider_commands(lb, cli, slug) if ranked else [f"{cli} pricing"]
     verify_sec = rh._section("Verify Locally",
@@ -819,7 +826,7 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
            f"{rh._docs_link(r, 'Official Docs') or rh.NA} &middot; official pricing: {rh._pricing_link(r, 'Pricing') or rh.NA} "
            f"&middot; <a href='{rh.esc(cfg['public_repo_url'])}/issues/new?template=challenge-benchmark.yml' rel='noopener'>Challenge or correct on GitHub</a>"),
         rh.NA_FOOTNOTE)
-    hub_txt = (f"Global hub P50 is {_t(p50, ' ms')}, average {_t(r.get('global_hub_avg_ms'), ' ms')} and request-level P95 "
+    hub_txt = (f"{_hub_scope(lb)} hub P50 is {_t(p50, ' ms')}, average {_t(r.get('global_hub_avg_ms'), ' ms')} and request-level P95 "
                f"{_t(req_p95, ' ms')}" + (f"; fastest hub {best[0]} at {ai.fmt(best[1], ' ms')}, slowest hub "
                                           f"{worst[0]} at {ai.fmt(worst[1], ' ms')}" if best and worst else ""))
     faq = [(f"What is {name}'s {brand} 6-dim score?",
@@ -827,6 +834,7 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
              f"{m['rank_status']}), with a score range of {ai.score_range(m)} and {_t(m['coverage_pct'], '%')} measured coverage."
              if score is not None else f"{name} has no measured score in the {_snap_text(lb)} snapshot"
              + (f" ({rh.human(excl['kind_label'])}), so it is listed for transparency and not ranked." if excl else "."))
+            + (f" {ai.ranking_notice(lb)}" if ranked and ai.ranking_paused(lb) else "")
             + " The same anchors and weights apply to every provider."), (f"How fast is {name} across the {len(hubs) or 8} probe hubs?",
             f"{hub_txt}. Latency is measured with real JSON-RPC POST requests whose responses must carry a result and no error."),
            (f"Does {name} serve deep archive state and wide eth_getLogs ranges?",
@@ -868,34 +876,37 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
     rows = _rows(lb)
     def v(r: dict[str, Any]) -> float | None:
         return ai.num(p50.get(r.get("provider")))
-    ordered = sorted(rows, key=lambda r: (v(r) is None, v(r) or 0.0))
+    paused = ai.ranking_paused(lb)  # leaderboard order is alphabetical then: no positions, no fastest provider
+    ordered = rows if paused else sorted(rows, key=lambda r: (v(r) is None, v(r) or 0.0))
     support = {str(r.get("provider")): rh._chain_support(lb, str(r.get("provider")), chain) for r in rows}
     n_ok, vals = sum(1 for s in support.values() if s), [x for x in (v(r) for r in rows) if x is not None]
-    fastest = next((r for r in ordered if v(r) is not None), None)
+    fastest = None if paused else next((r for r in ordered if v(r) is not None), None)
     med = statistics.median(vals) if vals else None
     trs = []
     for i, r in enumerate(ordered, 1):
         name, x = str(r.get("provider")), v(r)
+        pos = None if paused or x is None else i
         cov = sum(1 for c in chains if rh._chain_support(lb, name, c))
-        trs.append(f"<tr><td{rh._dv(i if x is not None else None)}>{i if x is not None else rh.NA}</td><td>{rh._prov_cell(lb, r)}</td>"
+        trs.append(f"<tr><td{rh._dv(pos)}>{rh.NA if pos is None else pos}</td><td>{rh._prov_cell(lb, r)}</td>"
                    f"<td class='{rh.heat_class(x, 80, 250)}'{rh._dv(x)}>{rh._val(x, ' ms')}</td>{rh._support_cell(support[name])}"
                    f"<td{rh._dv(cov)}>{cov}/{len(chains)}</td><td{rh._dv(ai.provider_score(r))}>{rh._val(ai.provider_score(r))}</td>"
                    f"<td{rh._dv(r.get('global_hub_p50_ms'))}>{rh._val(r.get('global_hub_p50_ms'), ' ms')}</td></tr>")
     kpis = "".join(rh._card(h, val, s) for h, val, s in [ ("Providers Supporting", f"{n_ok} / {len(rows)}", "measured working in this snapshot"),
-        ("Fastest Head P50", rh._val(v(fastest), " ms") if fastest else rh.NA,
+        ("Global Ranking", "Paused", "listed alphabetically") if paused else ("Fastest Head P50", rh._val(v(fastest), " ms") if fastest else rh.NA,
          rh._icon(str(fastest.get("provider"))) + rh.esc(fastest.get("provider")) if fastest else rh.NOT_MEASURED),
         ("Median Head P50", rh._val(med, " ms"), f"{len(vals)} measured {'provider' if len(vals) == 1 else 'providers'}"),
         ("Chain ID", rh.esc(cat.get("chain_id_hex") or "-"), rh.esc(cat.get("rpc_family") or "JSON-RPC").upper())])
-    intro = _p(f"This page ranks every benchmarked provider on {rh.esc(label)} by measured head-request P50 latency and shows "
+    intro = _p(f"This page {'lists' if paused else 'ranks'} every benchmarked provider on {rh.esc(label)} by measured head-request P50 latency and shows "
                f"whether each endpoint actually serves the chain. Support is only counted after an eth_chainId check returns "
                f"the expected chain ID, so a misrouted or wrong-network endpoint can never appear as supported. {n_ok} of "
                f"{len(rows)} providers were measured working on {rh.esc(label)} in this snapshot; providers without a sample are "
                "shown with a dash rather than omitted, and the global 6-dim score and hub P50 are listed for context.")
     table = rh._section(f"{rh.esc(label)} Providers by Head P50", rh._filter("chain-tbl", "Filter providers"), rh._table(
         [rh._sort_th("Order"), rh._sort_th("Provider", "l"), rh._sort_th(f"{rh.esc(label)} P50"), "Supported",
-         rh._sort_th("Chains Covered"), rh._sort_th("6-Dim Score"), rh._sort_th("Global Hub P50")], trs, "chain-tbl"),
-        _p("Order follows measured P50 only (lower is better); providers without a measurement are listed last in "
-           "leaderboard order. Green &le;80 ms, yellow &le;250 ms, red &gt;250 ms for single-vantage chain head probes."), rh.NA_FOOTNOTE)
+         rh._sort_th("Chains Covered"), rh._sort_th("6-Dim Score"), rh._sort_th(f"{_hub_scope(lb)} Hub P50")], trs, "chain-tbl"),
+        _p(("Providers are listed alphabetically while the global ranking is paused. " if paused else
+            "Order follows measured P50 only (lower is better); providers without a measurement are listed last in leaderboard order. ")
+           + "Green &le;80 ms, yellow &le;250 ms, red &gt;250 ms for single-vantage chain head probes."), rh.NA_FOOTNOTE)
     ok_slugs = {ai.slugify_provider(n) for n, s in support.items() if s}
     hot = [(h, rh.esc(_cmp_text(lb, a, b))) for a, b, h in _compares(lb, compare_routes) if a in ok_slugs and b in ok_slugs][:8]
     cmp_sec = rh._section(f"Popular {rh.esc(label)} Comparisons", _nav(hot, "Comparisons") if hot else
@@ -925,6 +936,7 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
             "chain ID."), (f"What is the measured {label} RPC latency?",
             (f"The fastest measured head P50 on {label} is {ai.fmt(v(fastest), ' ms')} ({fastest.get('provider')}) and the median "
              f"across {len(vals)} measured {'provider' if len(vals) == 1 else 'providers'} is {ai.fmt(med, ' ms')}." if fastest else
+             f"The median head P50 across {len(vals)} measured providers on {label} is {ai.fmt(med, ' ms')}." if vals else
              f"No {label} latency sample was measured in this snapshot yet.") + f" Snapshot mode: {_mode(lb)}."),
            (f"How is {label} support verified?",
             "Every configured public endpoint receives the same eth_chainId-verified head probe at the same rate. A wrong chain ID, "
@@ -932,7 +944,7 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
            (f"How can I test {_indef_article(label)} {label} endpoint myself?",
             f"Run {workloads} to fetch the published workload results. The JSON-RPC checks above let you test your own endpoint.")]
     desc = _fit([f"{label} RPC providers compared: {n_ok} of {len(rows)} measured working, head P50 "
-                 f"{('from ' + ai.fmt(v(fastest), ' ms')) if fastest else 'not measured yet'},",
+                 f"{('from ' + ai.fmt(v(fastest), ' ms')) if fastest else ('median ' + ai.fmt(med, ' ms')) if vals else 'not measured yet'},",
                  "eth_chainId-verified support and reproducible curl commands."])
     return _render(lb, title=_title(brand, f"{label} RPC Providers & Latency", f"{label} RPC Providers", f"{label} RPC Latency"),
                    desc=desc, path=path, h1=f"{label} RPC Providers & Latency",
@@ -965,10 +977,10 @@ def render_paid_index_html(paid_lb: dict[str, Any]) -> str:
     ds = _dataset(lb, f"{brand} Paid Production Web3 RPC Benchmark", desc, "/paid/", extra_dist)
     ld = {"@context": "https://schema.org", "@graph": [
         ds,
-        {"@type": "ItemList", "name": f"{brand} paid tier ranking (6-dim composite, ranked rows only)",
-         "itemListOrder": "https://schema.org/ItemListOrderAscending",
-         "itemListElement": [{"@type": "ListItem", "position": r.get("rank") or i, "name": str(r.get("provider"))}
-                             for i, r in enumerate(ranked, 1)]},
+        *([] if ai.ranking_paused(lb) else [
+            {"@type": "ItemList", "name": f"{brand} paid tier ranking (6-dim composite, ranked rows only)",
+             "itemListOrder": "https://schema.org/ItemListOrderAscending",
+             "itemListElement": [{"@type": "ListItem", "position": r["rank"], "name": str(r.get("provider"))} for r in ranked]}]),
     ]}
     import render_pricing_page as rpp
     import render_sections as rs

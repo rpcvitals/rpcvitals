@@ -183,15 +183,14 @@ def _json_ld(lb: dict[str, Any]) -> dict[str, Any]:
                 "isAccessibleForFree": True,
                 "distribution": [{"@type": "DataDownload", "encodingFormat": f, "contentUrl": o + u} for f, u in dist],
             },
-            {
+            *([] if ai.ranking_paused(lb) else [{
                 "@type": "ItemList",
                 "name": f"{cfg['brand_name']} {lb.get('tier', 'public')} tier ranking (6-dim composite, ranked rows only)",
                 "itemListOrder": "https://schema.org/ItemListOrderAscending",
                 "itemListElement": [
-                    {"@type": "ListItem", "position": r.get("rank") or i, "name": str(r.get("provider"))}
-                    for i, r in enumerate(ranked, 1)
+                    {"@type": "ListItem", "position": r["rank"], "name": str(r.get("provider"))} for r in ranked
                 ],
-            },
+            }]),
         ],
     }
 
@@ -200,12 +199,16 @@ def render_index_html(lb: dict[str, Any], paid_lb: dict[str, Any] | None = None)
     cfg, hubs = site_cfg(lb), ai.hubs_of(lb)
     p_rows = [r for r in ((paid_lb or {}).get("providers") or []) if isinstance(r, dict)]
     if p_rows:
-        top = next((r for r in p_rows if r.get("rank") is not None), p_rows[0])
+        top = next((r for r in p_rows if r.get("rank") is not None), None)
+        lead = (
+            f"{esc(ai.ranking_notice(paid_lb) or 'No provider is ranked in this snapshot.')} " if top is None else
+            f"Top measured: <strong>{esc(top.get('provider'))}</strong> (6-Dim {ai.fmt(ai.provider_score(top))}, "
+            f"P50 {ai.fmt(top.get('global_hub_p50_ms'), ' ms')}). "
+        )
         paid = _section(
             "Paid / Production Tier",
             f"<p class='note'>Dedicated Paid / Production Tier benchmark ({len(p_rows)} configured providers, never mixed with Public). "
-            f"Top measured: <strong>{esc(top.get('provider'))}</strong> (6-Dim {ai.fmt(ai.provider_score(top))}, "
-            f"P50 {ai.fmt(top.get('global_hub_p50_ms'), ' ms')}). "
+            f"{lead}"
             "<a href='/paid/'><strong>Open full Paid / Production Tier leaderboard &amp; Pareto frontier &rarr;</strong></a> "
             "&middot; <a href='/api/v1/paid/leaderboard.json'>Paid JSON</a> &middot; <a href='/api/v1/paid/evidence/latest.jsonl'>Paid Evidence</a></p>",
         )
@@ -285,8 +288,10 @@ def _pair_nav(lb: dict[str, Any], slug: str, pairs: list[tuple[dict[str, Any], d
     return f"    <nav class='pair-nav' aria-label='Other comparisons'><strong>Other comparisons:</strong> {''.join(links)}</nav>" if links else ""
 
 
-def verdict(ra: dict[str, Any], rb: dict[str, Any]) -> str:
-    """Mechanical, objective one-liner from three published headline metrics (no editorial weighting)."""
+def verdict(ra: dict[str, Any], rb: dict[str, Any], lb: dict[str, Any] | None = None) -> str:
+    """Mechanical, objective one-liner from three published headline metrics (no editorial weighting); none while paused."""
+    if ai.ranking_paused(lb):
+        return ai.ranking_notice(lb)
     na_, nb = str(ra.get("provider")), str(rb.get("provider"))
     leads: dict[str, list[str]] = {na_: [], nb: []}
     ties: list[str] = []
@@ -380,7 +385,7 @@ def render_compare_html(
     pricing_only = cj.get("benchmark_scope") == "pricing_and_capabilities" and bool(price)
     vs_sec = (
         f"<section class='vs'><div class='vs-hero'>{_vs_side(lb, prov_a)}<div class='vs-mid'><span class='vs-tag'>VS</span>"
-        f"<p class='verdict'>{esc(verdict(prov_a, prov_b))}</p><p class='note'>Verdict derived mechanically from the published "
+        f"<p class='verdict'>{esc(verdict(prov_a, prov_b, lb))}</p><p class='note'>Verdict derived mechanically from the published "
         f"metrics below.</p></div>{_vs_side(lb, prov_b)}</div></section>"
     )
     perf_secs = (

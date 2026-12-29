@@ -161,8 +161,10 @@ def answer_first_compare_summary(lb: dict[str, Any], prov_a: dict[str, Any], pro
         parts.append(f"In the keyless Public tier snapshot ({lb.get('snapshot_timestamp_utc')}), "
                      f"{na} scores {ai.fmt(sa)}/100 (P50 {ai.fmt(a.get('global_hub_p50_ms'), ' ms')}) vs "
                      f"{nb} {ai.fmt(sb)}/100 (P50 {ai.fmt(b.get('global_hub_p50_ms'), ' ms')}).")
+    elif ai.ranking_paused(lb) and ai.is_benchmarked(a) and ai.is_benchmarked(b):
+        parts.append(f"{ai.ranking_notice(lb)} No composite score or overall latency lead is published for {na} vs {nb}.")
     else:
-        unm = [n for n, r in ((na, a), (nb, b)) if ai.provider_score(r) is None]
+        unm = [n for n, r in ((na, a), (nb, b)) if not ai.is_benchmarked(r)]
         parts.append(f"Keyless Public latency is not measured for {', '.join(unm)} (no keyless production endpoint); "
                      "this comparison covers verified commercial pricing, CU math, monthly TCO, and capabilities only.")
     return " ".join(parts)
@@ -219,13 +221,14 @@ def render_compare_md(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: dict[s
             lines.append(f"| Monthly Est. — {_md(lbl)} ({reqs}M/mo) | {ba} | {bb} |")
         lines.append("")
 
-    if ai.provider_score(a) is not None or ai.provider_score(b) is not None:
+    if ai.is_benchmarked(a) or ai.is_benchmarked(b):
         lines += [
             "## 2. Keyless Public Tier Telemetry (6-Dim & Regional Latency)", "",
+            *([ai.ranking_notice(lb), ""] if ai.ranking_paused(lb) else []),
             f"| Metric | {_md(na)} | {_md(nb)} |",
             "|---|---:|---:|",
             f"| 6-Dim Score | {ai.fmt(ai.provider_score(a))} | {ai.fmt(ai.provider_score(b))} |",
-            f"| Global Hub P50 | {ai.fmt(a.get('global_hub_p50_ms'), ' ms')} | {ai.fmt(b.get('global_hub_p50_ms'), ' ms')} |",
+            f"| {'Measured' if ai.ranking_paused(lb) else 'Global'} Hub P50 | {ai.fmt(a.get('global_hub_p50_ms'), ' ms')} | {ai.fmt(b.get('global_hub_p50_ms'), ' ms')} |",
             f"| Total Data Freshness | {ai.fmt(a.get('total_data_freshness_ms'), ' ms')} | {ai.fmt(b.get('total_data_freshness_ms'), ' ms')} |",
             f"| Reliability | {ai.fmt(a.get('reliability_pct'), '%', 2)} | {ai.fmt(b.get('reliability_pct'), '%', 2)} |",
         ]
@@ -396,6 +399,7 @@ def render_openapi_json(lb: dict[str, Any]) -> dict[str, Any]:
                         "tier": {"type": "string", "enum": ["public", "paid"]},
                         "collection_mode": {"type": "string"},
                         "snapshot_timestamp_utc": {"type": "string", "format": "date-time"},
+                        "latest_valid_eth_utc": {"type": ["string", "null"], "format": "date-time"},
                         "providers": {"type": "array", "items": {"type": "object"}},
                     },
                 },

@@ -81,7 +81,9 @@ class TestRpcVitals(unittest.TestCase):
                         if leaderboard.endpoint_kind(p) == "product"}
             self.assertTrue(products)
             self.assertEqual({r["provider"] for r in lb["providers"]}, products)
-            self.assertEqual(lb["providers"][0]["rank"], 1)
+            # The hand-curated baseline has no live probe behind it, so it may never publish a global rank.
+            self.assertEqual(lb["global_ranking"]["status"], "paused")
+            self.assertEqual({(r["rank"], r["overall_score"]) for r in lb["providers"]}, {(None, None)})
             self.assertEqual(lb["tier"], "public")
             self.assertIn("Seoul", lb["methodology"]["hubs"])
 

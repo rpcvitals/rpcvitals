@@ -14,6 +14,7 @@
   "forbidden_clouds": [
     "provider-colocated"
   ],
+  "ranking_quorum": {"min_regions": 5, "min_continents": 3, "min_provider_regions": 3},
   "probe_regions": [
     {"id": "eu-fra", "city": "Frankfurt", "country": "DE", "continent": "EU", "cloud_hint": "third-party-vps"},
     {"id": "na-ewr", "city": "N. Virginia", "region": "us-east-1", "country": "US", "continent": "NA", "cloud_hint": "third-party-cloud"},

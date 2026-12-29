@@ -44,7 +44,10 @@ VERIFY_BODY = '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
 # Config ``endpoint_kind``: only ``product`` endpoints enter the Public ranking; ``demo`` / ``none`` are disclosed apart.
 ENDPOINT_KINDS = ("product", "demo", "none")
 RANKED, UNRANKED_LOW_COVERAGE = "ranked", "unranked_low_coverage"
-PARETO_TEXT = ("Non-dominated on (hub P50 latency, verified published effective $/1M requests), both lower-is-better; "
+UNRANKED_FEW_REGIONS = "unranked_insufficient_regions"
+# Published admission rule for any global rank; ``ranking_quorum`` in the provider config overrides it per key.
+DEFAULT_RANKING_QUORUM = {"min_regions": 5, "min_continents": 3, "min_provider_regions": 3}
+PARETO_TEXT = ("Non-dominated on (scored hub P50 latency, verified published effective $/1M requests), both lower-is-better; "
                "quote-only and community public-only endpoints never join the frontier (is_pareto_optimal=null).")
 ENDPOINT_POLICY_TEXT = ("Public ranking admits only keyless production endpoints (endpoint_kind=product); demo endpoints "
                         "and providers without a keyless public endpoint are disclosed in excluded_providers.")
@@ -58,6 +61,15 @@ RANKING_TEXT = (
     f"the fixed NEUTRAL_PRIOR={scoring.NEUTRAL_PRIOR:g} (never renormalised away), a failed metric scores 0; score_lo/score_hi "
     f"bound the unmeasured share. Only coverage >= MIN_RANK_COVERAGE={scoring.MIN_RANK_COVERAGE:.2f} is ranked (competition "
     "ranks, ties share a rank); the rest are disclosed with rank=null (rank_status=unranked_low_coverage, provisional).")
+QUORUM_TEXT = (
+    "Global ranks need at least {min_regions} verified probe regions on {min_continents} continents, and {min_provider_regions} "
+    "of them freshly measured for the provider itself. A region is verified when its probe is online and returned fresh valid "
+    "Ethereum samples of a production endpoint in this tier; a heartbeat or a demo endpoint alone never counts. Below the "
+    "quorum the global ranking is paused and only per-region measurements are published.")
+HUB_FAILURE_TEXT = (
+    f"A verified hub where every request sent to this provider failed counts as {scoring.HUB_FAILURE_PENALTY_MS:g} ms in its "
+    "scored cross-hub P50 and P95 only (penalized_hubs); published P50 / average latencies are always real measurements. "
+    "A hub where every provider failed is treated as a probe fault.")
 
 
 def utc_now_iso(fixed_utc: str | None = None) -> str:
@@ -276,30 +288,87 @@ def _parse_iso_epoch(ts: Any) -> float | None:
         return None
 
 
-def normalize_probes_status(doc: dict[str, Any], cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    regions = {str(r.get("id")): r for r in cfg.get("probe_regions") or []}
-    ref_epoch = _parse_iso_epoch(doc.get("build_timestamp_utc") or doc.get("timestamp_utc") or doc.get("snapshot_timestamp_utc"))
+def _is_stale(doc: dict[str, Any], ts_utc: Any, age_secs: Any = None) -> bool:
+    """Older than the probe grace window at build time; an unknown timestamp is not evidence of staleness."""
+    ref = _parse_iso_epoch(doc.get("build_timestamp_utc") or doc.get("timestamp_utc") or doc.get("snapshot_timestamp_utc"))
     raw_limit = _num(doc.get("probe_stale_secs"))
-    stale_limit = min(raw_limit, DEFAULT_PROBE_STALE_SECS) if raw_limit and raw_limit > 0 else DEFAULT_PROBE_STALE_SECS
+    limit = min(raw_limit, DEFAULT_PROBE_STALE_SECS) if raw_limit and raw_limit > 0 else DEFAULT_PROBE_STALE_SECS
+    epoch, age = _parse_iso_epoch(ts_utc), _num(age_secs)
+    return (epoch is not None and ref is not None and ref - epoch > limit) or (age is not None and age > limit)
+
+
+def _config_region(p: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Config ``probe_regions`` entry of one probe: by id, by city only for a hand-curated probe that carries no id."""
+    key = "id" if p.get("region_id") else "city"
+    want = p.get("region_id") or p.get("city")
+    return next((r for r in cfg.get("probe_regions") or [] if want and r.get(key) == want), {})
+
+
+def normalize_probes_status(doc: dict[str, Any], cfg: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     for p in (x for x in doc.get("probes_status") or [] if isinstance(x, dict)):
-        reg = regions.get(str(p.get("region_id"))) or {}
+        reg = _config_region(p, cfg)
         asn = p.get("asn")
         status = p.get("status")
-        if str(status or "").lower() in sc.HEALTHY_STATUSES:
-            hb_epoch = _parse_iso_epoch(p.get("last_heartbeat_utc"))
-            age = _num(p.get("heartbeat_age_secs"))
-            if (hb_epoch is not None and ref_epoch is not None and (ref_epoch - hb_epoch) > stale_limit) or (
-                age is not None and age > stale_limit
-            ):
-                status = "stale"
+        if str(status or "").lower() in sc.HEALTHY_STATUSES and _is_stale(doc, p.get("last_heartbeat_utc"), p.get("heartbeat_age_secs")):
+            status = "stale"
         out.append({
-            "city": p.get("city") or reg.get("city"), "country": p.get("country") or reg.get("country"),
+            "city": reg.get("city") or p.get("city"), "country": reg.get("country") or p.get("country"),
             "cloud": p.get("cloud") or p.get("cloud_provider") or reg.get("cloud_hint"),
             "region": p.get("region") or p.get("region_id"), "asn": f"AS{asn}" if isinstance(asn, int) else asn,
             "last_heartbeat_utc": p.get("last_heartbeat_utc"),
+            **({"last_eth_sample_utc": p["last_eth_sample_utc"]} if "last_eth_sample_utc" in p else {}),
             "ntp_drift_ms": p.get("ntp_drift_ms", p.get("ntp_offset_ms")), "status": status})
     return out
+
+
+def ranking_quorum(cfg: dict[str, Any]) -> dict[str, int]:
+    """``ranking_quorum`` from config; an absent or malformed value keeps the published default, never a weaker gate."""
+    raw = cfg.get("ranking_quorum")
+    raw = raw if isinstance(raw, dict) else {}
+    return {k: v if (v := _int(raw.get(k))) is not None and v >= 1 else d for k, d in DEFAULT_RANKING_QUORUM.items()}
+
+
+def fresh_eth_providers(doc: dict[str, Any], cfg: dict[str, Any], hub_matrix: dict[str, Any]) -> dict[str, set[str]]:
+    """``{config region id: providers}`` freshly measured there: the probe is online, the provider's own newest valid
+    Ethereum sample is dated inside the probe grace window, and ``hub_matrix`` (production endpoints of this tier only)
+    holds its latency. The one evidence set behind regional and provider admission; undated evidence admits nobody."""
+    out: dict[str, set[str]] = {}
+    probes = [x for x in doc.get("probes_status") or [] if isinstance(x, dict)]
+    for p, norm in zip(probes, normalize_probes_status(doc, cfg)):
+        reg, dated = _config_region(p, cfg), p.get("eth_sample_utc_by_provider")
+        if not reg.get("id") or not isinstance(dated, dict) or str(norm["status"] or "").lower() not in sc.HEALTHY_STATUSES:
+            continue
+        cells = hub_matrix.get(reg.get("city")) or {}
+        fresh = {str(name) for name, ts in dated.items() if _num(cells.get(name)) is not None
+                 and _parse_iso_epoch(ts) is not None and not _is_stale(doc, ts)}
+        if fresh:
+            out[str(reg["id"])] = fresh
+    return out
+
+
+def global_ranking(verified: dict[str, dict[str, Any]], quorum: dict[str, int]) -> dict[str, Any]:
+    """The only place that decides whether this snapshot may publish global ranks at all."""
+    continents = {str(r["continent"]) for r in verified.values() if r.get("continent")}
+    active = len(verified) >= quorum["min_regions"] and len(continents) >= quorum["min_continents"]
+    return {"status": "active" if active else "paused", "reason": None if active else "insufficient_regional_coverage",
+            "verified_regions": len(verified), "distinct_continents": len(continents),
+            "required_regions": quorum["min_regions"], "required_continents": quorum["min_continents"],
+            "required_provider_regions": quorum["min_provider_regions"], "verified_region_ids": sorted(verified)}
+
+
+def _all_requests_failed(counts: Any) -> bool:
+    """Requests were really sent and none succeeded. Nothing sent, unknown counts, or answers that merely never came over a
+    reusable warm connection are no failure; a null latency cell alone cannot tell these apart."""
+    counts = counts if isinstance(counts, dict) else {}
+    return (_num(counts.get("request_attempts")) or 0) > 0 and counts.get("request_successes") == 0
+
+
+def _pause_row(row: dict[str, Any]) -> None:
+    """Withhold every composite figure: per-dimension scores too, since any reader could re-weight them into a ranking."""
+    row.update(rank=None, rankable=False, provisional=True, overall_score=None, score_6d=None, score_lo=None, score_hi=None,
+               is_pareto_optimal=False, rank_status=sc.PAUSED_RANK_STATUS, scores=dict.fromkeys(row["scores"]),
+               dimension_scores=dict.fromkeys(row["dimension_scores"]))
 
 
 def normalize_reliability(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -439,6 +508,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
     verify_urls = {str(p["name"]): str(p["public_eth_url"]) for p in cfg.get("providers") or []
                    if p.get("name") and p.get("public_eth_url")} if public else {}
     hub_matrix = _drop(doc.get("competitor_8hub_post_p50_ms") or doc.get("competitor_7hub_first_byte_ms"), ex, True)
+    hub_requests = _drop(doc.get("hub_requests"), ex, True)
     post_all = _drop(doc.get("post_p50_ms"), ex, True)
     post_eu, post_ap = post_all.get("eu_vantage") or {}, post_all.get("apac_vantage") or {}
     rw = {k: _drop(v, ex) for k, v in normalize_real_workload(doc, cfg, workloads).items()}
@@ -460,14 +530,22 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
     fresh_regions = [str(s.get("region_id")) for s in (race_doc.get("eth_mainnet_samples") or []) if s.get("region_id")]
     primary_fresh_region = max(sorted(set(fresh_regions)), key=fresh_regions.count) if fresh_regions else None
     region_race = _race_deltas(race_doc, primary_fresh_region) if primary_fresh_region else {}
+    fresh_eth, quorum = fresh_eth_providers(doc, cfg, hub_matrix), ranking_quorum(cfg)
+    verified = {str(r["id"]): r for r in cfg.get("probe_regions") or [] if str(r.get("id")) in fresh_eth}
+    ranking = global_ranking(verified, quorum)
+    verified_cities = [c for c in hub_order if c in {r["city"] for r in verified.values()}]
+    admitted = {n for n in names if sum(n in fresh for fresh in fresh_eth.values()) >= quorum["min_provider_regions"]}
     base_rows: list[dict[str, Any]] = []
     for name in names:
         hubs_ms = {c: (hub_matrix.get(c) or {}).get(name) for c in hub_order}
         vals = [float(v) for v in hubs_ms.values() if _num(v) is not None]
+        # Survivorship: a verified hub answered someone, so requests that all failed there are this provider's own failure.
+        # The penalty only ever enters the score inputs below, and a paused ranking has no score to penalise.
+        failed_hubs = [c for c in verified_cities if _num(hubs_ms[c]) is None and _all_requests_failed(
+            (hub_requests.get(c) or {}).get(name))] if vals and ranking["status"] == "active" else []
+        scored_vals = vals + [scoring.HUB_FAILURE_PENALTY_MS] * len(failed_hubs)
         rel = reliability.get(name) or {}
-        # Only real requests without one success score 0. No (known) request, or answers that never came over a reusable
-        # connection, leave latency unmeasured: a null hub cell alone cannot tell these apart.
-        all_failed = not vals and (rel.get("request_attempts") or 0) > 0 and rel.get("request_successes") == 0
+        all_failed = not vals and _all_requests_failed(rel)
         lat_miss = scoring.FAILED if all_failed else None
         gl = (rw.get("get_logs") or {}).get(name) or {}
         cov = (rw.get("chain_coverage") or {}).get(name)
@@ -487,6 +565,8 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         req_p95 = _num(rel.get("p95_ms"))
         # Too few pooled samples for a tail is "not measured" (neutral prior), only a provider that never answered failed.
         scoring_p95 = req_p95 if req_p95 is not None else (None if vals else lat_miss)
+        if failed_hubs and req_p95 is not None:  # one whole hub is over 5% of the requests, so it owns the true P95
+            scoring_p95 = max(req_p95, scoring.HUB_FAILURE_PENALTY_MS)
         # Total Data Freshness: head deltas and request P95 of one and the same region, else not measured.
         reg_deltas = region_race.get(name)
         same_reg_p95 = (rel.get("region_p95_ms") or {}).get(primary_fresh_region) if reg_deltas else None
@@ -496,7 +576,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
             "docs_url": docs.get(name), "pricing_url": pricing_urls.get(name),
             "endpoint_kind": "product" if public else None,  # demo / none never reach this list on the Public tier
             "measurement_status": "measured" if vals else ("all_probes_failed" if all_failed else "not_measured"),
-            **_hub_stats(vals), "cross_hub_p50_p95_ms": _r(_p95(vals)) if vals else None,
+            **_hub_stats(vals), "penalized_hubs": failed_hubs, "cross_hub_p50_p95_ms": _r(_p95(vals)) if vals else None,
             "request_p95_ms": _r(req_p95),
             "eu_post_blocknum_ms": (post_eu.get(name) or {}).get("eth_blockNumber"),
             "apac_post_blocknum_ms": (post_ap.get(name) or {}).get("eth_blockNumber"),
@@ -508,7 +588,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
             "verify_url": url if cmd else "", "verify_curl": cmd, "hubs_ms": hubs_ms,
             **prov, "sample_n": len(vals), "reliability_samples": rel.get("samples"),
             "_metrics": {
-                "provider": name, "latency_p50_ms": float(statistics.median(vals)) if vals else lat_miss,
+                "provider": name, "latency_p50_ms": float(statistics.median(scored_vals)) if vals else lat_miss,
                 "latency_p95_ms": scoring_p95,
                 "freshness_rpc_p95_ms": same_reg_p95, "total_data_freshness_ms": total_fresh,
                 "freshness_deltas_ms": race.get(name) or None, "method_p50_ms": method_p50 or None,
@@ -520,38 +600,49 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
                 "chains_supported": sum(1 for v in cov.values() if v) if cov else None}})
 
     weights = dict(scoring.TIER_WEIGHTS.get(tier) or scoring.DIMENSION_WEIGHTS)
-    scored = {s["provider"]: s for s in scoring.compute_six_dim_scores([r["_metrics"] for r in base_rows], weights)}
+    scored_p50 = {r["provider"]: r["_metrics"]["latency_p50_ms"] for r in base_rows}
+    scored = {s["provider"]: s for s in scoring.compute_six_dim_scores([r["_metrics"] for r in base_rows], weights, admitted)}
     for row in base_rows:
         s = scored[row.pop("_metrics")["provider"]]  # admission verdicts pass through verbatim (never re-ranked here)
-        row.update({k: s[k] for k in SCORE_KEYS}, rank_status=RANKED if s["rank"] is not None else UNRANKED_LOW_COVERAGE,
+        few_regions = row["provider"] not in admitted and s["dimension_coverage_pct"] >= scoring.MIN_RANK_COVERAGE * 100.0
+        row.update({k: s[k] for k in SCORE_KEYS}, rank_status=RANKED if s["rank"] is not None else
+                   UNRANKED_FEW_REGIONS if few_regions else UNRANKED_LOW_COVERAGE,
                    coverage=round(s["dimension_coverage_pct"] / 100.0, 4), score_6d=_r(s["overall_score"]),
                    scores={DIM_KEYS[d]: _r(v) for d, v in s["dimension_scores"].items()},
                    total_data_freshness_ms=_r(s["total_data_freshness_ms"]))
     # Pareto: verified commercial published prices (effective $/1M mix preferred, else verified $/1M CU).
     verified_cu = _verified_prices(cfg, workloads)
-    verified = {}
+    verified_prices = {}
     for row in base_rows:
         p = row["provider"]
         pe = pricing_by_name.get(p) or {}
         if pe.get("verified") is True and pe.get("has_paid_tier", True) is not False and _num(pe.get("effective_usd_per_1m_mix")) is not None:
-            verified[p] = float(pe["effective_usd_per_1m_mix"])
+            verified_prices[p] = float(pe["effective_usd_per_1m_mix"])
         elif p in verified_cu:
-            verified[p] = verified_cu[p]
-    pts = [{"provider": r["provider"], "latency_ms": r["global_hub_p50_ms"], "cost_usd": verified[r["provider"]]}
-           for r in base_rows if r["provider"] in verified and r["global_hub_p50_ms"] is not None]
+            verified_prices[p] = verified_cu[p]
+    # A frontier over global P50 is a global claim: only providers measured in enough verified regions can be on it, and it
+    # reads the scored latency, so losing a slow hub never buys a place on it.
+    pts = [{"provider": r["provider"], "latency_ms": scored_p50[r["provider"]], "cost_usd": verified_prices[r["provider"]]}
+           for r in base_rows if r["provider"] in verified_prices and r["provider"] in admitted
+           and r["global_hub_p50_ms"] is not None]
     eligible, front = {pt["provider"] for pt in pts}, set(scoring.compute_pareto_frontier(pts))
     for row in base_rows:
-        row["price_verified"] = row["provider"] in verified
+        row["price_verified"] = row["provider"] in verified_prices
         row["is_pareto_optimal"] = (row["provider"] in front) if row["provider"] in eligible else None
     base_rows.sort(key=lambda r: (*scoring.rank_sort_key(r), r["global_hub_avg_ms"] is None,
                                   r["global_hub_avg_ms"] or 0.0, r["provider"]))
+    if ranking["status"] == "paused":
+        for row in base_rows:
+            _pause_row(row)
+        base_rows.sort(key=lambda r: (r["provider"].casefold(), r["provider"]))
 
     methodology = {
         "hubs": hub_order, "scoring": {
             "weights": weights, "tier_weights": {t: dict(w) for t, w in scoring.TIER_WEIGHTS.items()},
             "anchors": {k: list(v) for k, v in scoring.ANCHORS.items()}, "neutral_prior": scoring.NEUTRAL_PRIOR,
             "min_rank_coverage": scoring.MIN_RANK_COVERAGE, "methodology_version": scoring.METHODOLOGY_VERSION,
-            "ranking": RANKING_TEXT},
+            "ranking": RANKING_TEXT, "hub_failure": HUB_FAILURE_TEXT},
+        "ranking_quorum": {**quorum, "rule": QUORUM_TEXT.format(**quorum)},
         "pareto": PARETO_TEXT,
         "endpoint_policy": ENDPOINT_POLICY_TEXT,
         "tier_policy": "Strict Apple-to-Apple separation between Paid Production and Public Free tiers.",
@@ -563,7 +654,8 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
     return {
         "schema_version": 1, "tier": tier, "generated_at_utc": utc_now_iso(generated_at_utc), "site": site,
         "snapshot_timestamp_utc": doc.get("observed_at") or doc.get("timestamp_utc") or doc.get("snapshot_timestamp_utc"),
-        **prov, "sample_n": sum(r["sample_n"] for r in base_rows),
+        "latest_valid_eth_utc": doc.get("latest_valid_eth_utc"),  # null: no dated Ethereum measurement, never publishable
+        **prov, "global_ranking": ranking, "sample_n": sum(r["sample_n"] for r in base_rows),
         "methodology": methodology, "providers": base_rows, "excluded_providers": excluded,
         "hub_matrix_ms": hub_matrix, "post_p50_ms": post_all, "freshness_race_eu": race_doc,
         "real_workload": rw if any(rw.values()) else {}, "multichain_matrix": _drop(doc.get("multichain_matrix"), ex, True),

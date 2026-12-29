@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Third-party multi-cloud RPCVitals probe daemon (Python 3 stdlib only).
 
-One daemon per third-party cloud probe region. Every ``--interval-secs``: a heartbeat (cloud / ASN / NTP drift),
-real JSON-RPC POST latency samples (``run_http_pool_bench``, the one benchmark shared with the Lambda probes) and a
+One daemon per third-party cloud probe region. Every ``--interval-secs``: one heartbeat per tier (cloud / ASN / NTP
+drift), real JSON-RPC POST latency samples (``run_http_pool_bench``, shared with the Lambda probes) and a
 head-freshness race per configured provider of the selected tier(s); every
 ``--workload-every`` rounds: Real-Workload samples (Deep Archive read + 1,000-block ``eth_getLogs``) whose targets come
 from the ``config/workloads.json`` SSOT (``--workloads``), identical for every provider. Records are redacted before
 they touch disk/network, written atomically as ``.jsonl`` (``--sink-dir``) and/or pushed over TLS 1.3 (``--sink-url``).
+``--auxiliary-only`` runs beside the region's primary probe: no Public heartbeat, Ethereum latency or head race.
 Endpoints come only from ``config/providers*.json`` (paid ones from env vars); tokens are never printed or persisted.
 """
 
@@ -272,6 +273,8 @@ class ProbeContext:
         self.cloud_provider = str(args.cloud_provider)
         self.asn = int(args.asn)
         self.env = str(args.env)
+        # Published with every record; an auxiliary collector shares its region with the primary Public probe.
+        self.collector_role = "auxiliary" if getattr(args, "auxiliary_only", False) else "primary"
         wl = load_workloads(getattr(args, "workloads", None))
         self.archive_probe, self.getlogs_filter = workload_plan(wl)
         self.getlogs_ladder = getlogs_ladder(wl)
@@ -286,6 +289,7 @@ class ProbeContext:
             "schema_version": lib.SCHEMA_VERSION, "kind": kind, "ts_utc": utc_iso(ts), "ts_epoch": round(ts, 3),
             "env": self.env, "region_id": self.region_id, "city": self.city, "country": self.country,
             "continent": self.continent, "cloud_provider": self.cloud_provider, "asn": self.asn,
+            "collector_role": self.collector_role,
         }
         if tier is not None:
             rec["tier"] = tier
@@ -406,7 +410,7 @@ def probe_latency(
             "transport": res.get("transport"), "http_codes": res.get("http_codes") or {},
             "error": _scrub_error(res.get("error"), [url]),
         })
-        rec["record_id"] = make_record_id("latency", rec["ts_utc"], ctx.region_id, tier, name, chain, m_name)
+        rec["record_id"] = make_record_id("latency", rec["ts_utc"], ctx.region_id, tier, name, chain, m_name, ctx.collector_role)
         return rec
 
     if pace_per_provider:
@@ -466,7 +470,7 @@ def probe_workload(
                 "block_span": span if ok else None, "est_1m_backfill_secs": est, "error": _scrub_error(err, [url]),
                 **extra,
             })
-            rec["record_id"] = make_record_id("workload", rec["ts_utc"], ctx.region_id, tier, name, workload)
+            rec["record_id"] = make_record_id("workload", rec["ts_utc"], ctx.region_id, tier, name, workload, ctx.collector_role)
             out.append(rec)
             return out
 
@@ -514,6 +518,8 @@ def run_round(
     race_fn: Callable[[list[tuple[str, str]], float], dict[str, Any]] | None = None,
     rpc_fn: RpcFn | None = None, ntp_fn: Callable[[], float | None] | None = None,
 ) -> list[dict[str, Any]]:
+    """One round of every probe family per tier, led by one heartbeat per tier. An auxiliary collector never speaks for
+    its region on the Public tier: it emits neither the heartbeat nor any ranked Ethereum latency / head-race record."""
     ts = time.time() if ts is None else ts
     bench_fn = bench_fn or _default_bench
     race_fn = race_fn or (lambda provs, secs: freshness_engine.run_async_freshness_race(provs, duration_secs=secs))
@@ -522,10 +528,21 @@ def run_round(
         ntp = (ntp_fn or read_ntp_offset_ms)()
     except Exception:  # noqa: BLE001 - a broken clock probe must never drop the heartbeat
         ntp = None
-    hb = ctx.base("heartbeat", None, ts)
-    hb.update({"ntp_offset_ms": ntp, "daemon_version": DAEMON_VERSION, "round": round_idx, "tiers": tiers})
-    hb["record_id"] = make_record_id("heartbeat", hb["ts_utc"], ctx.region_id)
-    records: list[dict[str, Any]] = [hb]
+    primary = {tier: not (tier == "public" and ctx.collector_role == "auxiliary") for tier in tiers}
+    heartbeats: dict[str, dict[str, Any]] = {}
+    for tier in tiers:
+        if primary[tier]:
+            hb = heartbeats[tier] = ctx.base("heartbeat", tier, ts)
+            hb.update({"ntp_offset_ms": ntp, "daemon_version": DAEMON_VERSION, "round": round_idx})
+            hb["record_id"] = make_record_id("heartbeat", hb["ts_utc"], ctx.region_id, tier)
+    records: list[dict[str, Any]] = list(heartbeats.values())
+
+    def _probe_error(tier: str, exc: Exception) -> None:
+        tag = f"{tier}:{type(exc).__name__}"
+        if tier in heartbeats:
+            heartbeats[tier].setdefault("probe_errors", []).append(tag)
+        else:
+            print(f"[warn] auxiliary probe failed ({tag})", file=sys.stderr)
 
     methods = lib.get_post_methods(ctx.cfg)
     sol_methods = [("getSlot", '{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[]}')]
@@ -535,9 +552,10 @@ def run_round(
         # so no single public provider IP is hit with a 11-chain + freshness burst.
         for tier in tiers:
             eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier)
-            stages: list[Callable[[], list[dict[str, Any]]]] = [
-                lambda _t=tier, _e=eth: probe_latency(ctx, _t, "eth", _e, methods, ts, samples, bench_fn, pace_per_provider=True),
-            ]
+            stages: list[Callable[[], list[dict[str, Any]]]] = []
+            if primary[tier]:
+                stages.append(lambda _t=tier, _e=eth: probe_latency(
+                    ctx, _t, "eth", _e, methods, ts, samples, bench_fn, pace_per_provider=True))
             if tier == "public":
                 for ch in extra_chains:
                     ch_provs = lib.get_providers_for_chain(ctx.cfg, ch, tier)
@@ -545,32 +563,34 @@ def run_round(
                         ch_methods = sol_methods if ch == "solana" else methods[:1]
                         stages.append(lambda _t=tier, _c=ch, _p=ch_provs, _m=ch_methods: probe_latency(
                             ctx, _t, _c, _p, _m, ts, samples, bench_fn, pace_per_provider=True))
-            fresh_eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier, exclude_demo=True)
-            stages.append(lambda _t=tier, _e=fresh_eth: probe_freshness(ctx, _t, _e, ts, freshness_secs, race_fn))
+            if primary[tier]:
+                fresh_eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier, exclude_demo=True)
+                stages.append(lambda _t=tier, _e=fresh_eth: probe_freshness(ctx, _t, _e, ts, freshness_secs, race_fn))
             if workload_every > 0 and round_idx % workload_every == 0:
                 stages.append(lambda _t=tier, _e=eth: probe_workload(ctx, _t, _e, ts, rpc_fn))
             for stage in stages:
                 try:
                     records += stage()
                 except Exception as exc:  # noqa: BLE001 - one failed probe family never drops the round
-                    hb.setdefault("probe_errors", []).append(f"{tier}:{type(exc).__name__}")
+                    _probe_error(tier, exc)
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:  # per tier concurrently, fixed record order
             for tier in tiers:
                 eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier)
-                futs = [pool.submit(probe_latency, ctx, tier, "eth", eth, methods, ts, samples, bench_fn)]
+                futs = [pool.submit(probe_latency, ctx, tier, "eth", eth, methods, ts, samples, bench_fn)] if primary[tier] else []
                 if tier == "public":
                     base = lib.get_providers_for_chain(ctx.cfg, "base", tier)
                     futs.append(pool.submit(probe_latency, ctx, tier, "base", base, methods[:1], ts, samples, bench_fn))
-                fresh_eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier, exclude_demo=True)
-                futs.append(pool.submit(probe_freshness, ctx, tier, fresh_eth, ts, freshness_secs, race_fn))
+                if primary[tier]:
+                    fresh_eth = lib.get_providers_for_chain(ctx.cfg, "eth", tier, exclude_demo=True)
+                    futs.append(pool.submit(probe_freshness, ctx, tier, fresh_eth, ts, freshness_secs, race_fn))
                 if workload_every > 0 and round_idx % workload_every == 0:
                     futs.append(pool.submit(probe_workload, ctx, tier, eth, ts, rpc_fn))
                 for fut in futs:
                     try:
                         records += fut.result()
                     except Exception as exc:  # noqa: BLE001 - one failed probe family never drops the round
-                        hb.setdefault("probe_errors", []).append(f"{tier}:{type(exc).__name__}")
+                        _probe_error(tier, exc)
     return [_redact_obj(r) for r in records]
 
 
@@ -658,6 +678,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-detect-asn", action="store_true", help="Do not auto-detect egress ASN; emit asn=0 (published as null)")
     p.add_argument("--env", default=DEFAULT_ENV)
     p.add_argument("--all-chains", action="store_true", help="Also probe all extra chains in public_chains")
+    p.add_argument("--auxiliary-only", action="store_true",
+                   help="Run beside the region's primary probe: extra chains, Real-Workload and Paid only; never writes a "
+                        "Public heartbeat, Public Ethereum latency or a Public head race")
     p.add_argument("--once", action="store_true", help="Run a single round and exit")
     return p
 

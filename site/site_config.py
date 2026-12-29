@@ -33,6 +33,7 @@ SITE_DEFAULTS: dict[str, str] = {
 
 HEALTHY_STATUSES = frozenset({"healthy", "ok", "up", "online"})
 BASELINE_PREVIEW = "baseline_preview"
+PAUSED_RANK_STATUS = "paused_insufficient_coverage"  # rank_status of every row while the global ranking is paused
 # ``curl -w`` format of every published Verify command. It times one cold request, so unlike the ranked warm
 # keep-alive samples the figure includes DNS, TCP and TLS setup, and the output says so itself.
 VERIFY_WRITE_OUT = " total=%{time_total}s (single request incl. connection setup)\\n"
@@ -250,6 +251,26 @@ def slugify_provider(name: str) -> str:
 def compare_slug(prov_a: str, prov_b: str) -> str:
     a, b = sorted((slugify_provider(prov_a), slugify_provider(prov_b)))
     return f"{a}-vs-{b}"
+
+
+def ranking_paused(lb: dict[str, Any] | None) -> bool:
+    """The one switch every renderer obeys; the verdict itself is made only in ``leaderboard.global_ranking``."""
+    return ((lb or {}).get("global_ranking") or {}).get("status") == "paused"
+
+
+def ranking_notice(lb: dict[str, Any] | None) -> str:
+    """Plain-text pause notice shared by every surface; empty while the global ranking is active."""
+    if not ranking_paused(lb):
+        return ""
+    g = (lb or {})["global_ranking"]
+    return (f"Global ranking paused: insufficient probe coverage ({g.get('verified_regions')}/{g.get('required_regions')} "
+            f"regions, {g.get('distinct_continents')}/{g.get('required_continents')} continents verified). "
+            "Only per-region measurements are shown.")
+
+
+def is_benchmarked(row: dict[str, Any]) -> bool:
+    """Measured in this snapshot, whether or not a composite score is published (it is withheld while paused)."""
+    return provider_score(row) is not None or (num(row.get("dimension_coverage_pct")) or 0.0) > 0.0
 
 
 def canonical_pair(prov_a: dict[str, Any], prov_b: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

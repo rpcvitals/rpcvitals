@@ -8,7 +8,7 @@ umask 077
 
 VITALS_HOME="${RPCVITALS_HOME:-/opt/rpcvitals}"
 VITALS_STATE="${RPCVITALS_STATE:-/var/lib/rpcvitals}"
-DB_PATH="$VITALS_STATE/rpcvitals.sqlite3"
+DB_PATH="$VITALS_STATE/rpcvitals-v3.sqlite3"
 INGEST_DIR="$VITALS_STATE/ingest"
 SNAPSHOT_DIR="$VITALS_STATE/snapshots"
 DIST_DIR="$VITALS_STATE/dist"

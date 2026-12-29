@@ -42,6 +42,25 @@ class TestOpsReport(unittest.TestCase):
         md = ops_report.render_markdown(out)
         self.assertIn("Online Probes: `1/2`", md)
         self.assertIn("5` valid / `3` noise", md)
+        self.assertIn("Global Ranking: `n/a`", md)
+
+    def test_paused_and_empty_global_ranking_are_reported(self) -> None:
+        probes = {"probes": [{"city": f"C{i}", "status": "online" if i < 5 else "stale"} for i in range(8)]}
+        gate = {"required_regions": 5, "required_continents": 3}
+        paused = {"global_ranking": {**gate, "status": "paused", "verified_regions": 1, "distinct_continents": 1},
+                  "providers": [{"provider": "Alpha", "rank": None, "rank_status": "paused_insufficient_coverage"}]}
+        out = ops_report.summarize_ops([], probes_doc=probes, leaderboard_doc=paused)
+        self.assertEqual(out["alerts"], ["global_ranking_paused: 1/5 regions, 1/3 continents verified"])
+        self.assertEqual(out["product"]["public_providers_ranked"], [])
+        self.assertIn("Global Ranking: `paused` (1/5 regions, 1/3 continents verified)", ops_report.render_markdown(out))
+        active = {"global_ranking": {**gate, "status": "active", "verified_regions": 5, "distinct_continents": 3},
+                  "providers": [{"provider": "Alpha", "rank": None, "rank_status": "unranked_low_coverage"}]}
+        self.assertEqual(ops_report.summarize_ops([], probes_doc=probes, leaderboard_doc=active)["alerts"],
+                         ["global_ranking_empty: quorum met but no provider is ranked"])
+        active["providers"][0]["rank_status"] = "ranked"
+        self.assertEqual(ops_report.summarize_ops([], probes_doc=probes, leaderboard_doc=active)["alerts"], [])
+        probes["probes"][4]["status"] = "stale"  # one probe short of the quorum the site itself applies
+        self.assertIn("probe_coverage_low: 4/8", ops_report.summarize_ops([], probes_doc=probes, leaderboard_doc=active)["alerts"][0])
 
 
 if __name__ == "__main__":

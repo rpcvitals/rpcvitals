@@ -102,14 +102,8 @@ def _verified_preset(pricing_doc: dict[str, Any] | None, preset_key: str) -> lis
 
 
 def _hub_scope_label(lb: dict[str, Any]) -> tuple[str, int, int, list[str]]:
-    all_hubs = ai.hubs_of(lb)
-    measured = ai.measured_hubs_of(lb)
-    n, m = len(all_hubs), len(measured)
-    if m == 1:
-        return f"1/{n} online hub ({measured[0]})", m, n, measured
-    if m > 1:
-        return f"{m}/{n} online hubs ({', '.join(measured)})", m, n, measured
-    return f"0/{n} online hubs", 0, n, measured
+    """``(label, online probes, configured hubs, measured hubs)``; online is the live probe count, never the measured one."""
+    return ai.hub_scope_text(lb), ai.online_probes(lb), len(ai.hubs_of(lb)), ai.measured_hubs_of(lb)
 
 
 def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None = None
@@ -270,7 +264,16 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         key=lambda x: (x[0], str(x[1].get("provider") or "")),
     )
     sep_note = "Keyless Public endpoints are benchmarked separately." if paid else "Paid SLA endpoints are benchmarked separately."
-    if lat_rows:
+    paused, notice = ai.ranking_paused(lb), ai.ranking_notice(lb)
+    if paused and lat_rows:  # no cross-hub range and no named provider: only the per-region matrix is citable
+        headline = f"{tier_title} Web3 RPC P50 latency is published per region only. {notice}"
+        quote = (f"Measured via real JSON-RPC POST with result/error validation on {as_of} from {hub_scope}. {notice} "
+                 f"{sep_note}")
+        val = {"min_p50_ms": None, "min_provider": None, "max_p50_ms": None, "max_provider": None,
+               "online_hubs": online_m, "total_hubs": total_n, "measured_hubs": measured_hubs,
+               "regional_p50_ms": {c: (lb.get("hub_matrix_ms") or {}).get(c) for c in measured_hubs},
+               "collection_mode": ai.collection_mode(lb)}
+    elif lat_rows:
         lo_v, lo_r = lat_rows[0]
         hi_v, hi_r = lat_rows[-1]
         if len(lat_rows) == 1:
@@ -306,7 +309,14 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
          if ai.num(r.get("total_data_freshness_ms")) is not None),
         key=lambda x: (x[0], str(x[1].get("provider") or "")),
     )
-    if fresh_rows:
+    if paused and fresh_rows:
+        headline = (f"Total Data Freshness (head lag + RPC P95) is measured for "
+                    f"{_plural(len(fresh_rows), f'{tier_label} provider')} from one vantage ({vantage}).")
+        quote = f"In the {as_of} snapshot: {headline} {notice}"
+        val = {"min_total_freshness_ms": None, "min_provider": None, "max_total_freshness_ms": None, "max_provider": None,
+               "vantage": vantage, "online_hubs": online_m, "total_hubs": total_n,
+               "by_provider_ms": {str(r["provider"]): v for v, r in sorted(fresh_rows, key=lambda x: str(x[1]["provider"]).casefold())}}
+    elif fresh_rows:
         lo_v, lo_r = fresh_rows[0]
         hi_v, hi_r = fresh_rows[-1]
         if len(fresh_rows) == 1:
@@ -361,7 +371,7 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
                         f"across {_plural(len(span_rows), 'measured provider')} ({lo_name} and {hi_name}).")
             quote = (f"Under identical cross-checked eth_getLogs ladder probes ({as_of}), all "
                      f"{_plural(len(span_rows), f'{tier_label} provider')} accepted up to {ai.fmt(hi_sp)} blocks "
-                     f"per call (fastest estimated lower-bound 1M-block backfill "
+                     f"per call (estimated lower-bound 1M-block backfill "
                      f"{ai.fmt(hi_w.get('backfill_1m_seconds'), ' s')} on {hi_name}). "
                      "Silent truncation is rejected as a mismatch.")
         else:
@@ -375,6 +385,11 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         val = {"max_block_span": int(hi_sp), "max_provider": hi_name,
                "min_block_span": int(lo_sp), "min_provider": lo_name,
                "best_est_1m_backfill_s": hi_w.get("backfill_1m_seconds")}
+        if paused:
+            headline = (f"Measured {tier_label} eth_getLogs max block span ranges from {ai.fmt(lo_sp)} to {ai.fmt(hi_sp)} "
+                        f"blocks across {_plural(len(span_rows), 'measured provider')}.")
+            quote = f"{headline} Silent truncation is rejected as a mismatch ({as_of}). {notice}"
+            val.update(max_provider=None, min_provider=None, best_est_1m_backfill_s=None)
     else:
         headline = f"No {tier_label} eth_getLogs max block span samples are measured in this snapshot."
         quote = headline
@@ -397,6 +412,7 @@ def build_citable_bundle(lb: dict[str, Any], pricing_doc: dict[str, Any] | None 
         "asOf": as_of,
         "snapshot_timestamp_utc": lb.get("snapshot_timestamp_utc"),
         "generated_at_utc": lb.get("generated_at_utc"),
+        "global_ranking": lb.get("global_ranking"),
         "license": str(cfg.get("data_license") or "CC-BY-4.0"),
         "license_url": str(cfg.get("data_license_url") or "https://creativecommons.org/licenses/by/4.0/"),
         "doi": doi,

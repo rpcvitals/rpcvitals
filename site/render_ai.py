@@ -30,6 +30,7 @@ SITE_ATTRS = {"SITE_ORIGIN": "site_origin", "BRAND_NAME": "brand_name", "CONTACT
 HEALTHY_STATUSES = sc.HEALTHY_STATUSES
 BASELINE_PREVIEW = sc.BASELINE_PREVIEW
 DIMENSIONS = sc.DIMENSIONS
+ranking_paused, ranking_notice, is_benchmarked = sc.ranking_paused, sc.ranking_notice, sc.is_benchmarked
 
 # (key, label, higher_is_better)
 SUMMARY_METRICS: list[tuple[str, str, bool]] = [
@@ -72,7 +73,7 @@ MACHINE_ENDPOINTS: list[tuple[str, str]] = [
     ("/providers/", "Configured provider index; one page per provider at /providers/{slug}/"),
     ("/chains/", "Mainstream chain index; one page per chain at /chains/{chain}/"),
     ("/compare/{a}-vs-{b}/", "Static pairwise comparison landing pages (slugs sorted alphabetically)"),
-    ("/", "One-page dashboard with Schema.org Dataset + ItemList JSON-LD"),
+    ("/", "One-page dashboard with Schema.org Dataset JSON-LD (plus an ordered provider list while the global ranking is active)"),
     ("/sitemap.xml", "Canonical directory-route page list (every URL is materialized)")]
 PAID_ENDPOINTS = [
     ("/paid/", "Paid / Production Tier leaderboard & Pareto frontier (listed only once a real Paid snapshot ships)"),
@@ -196,6 +197,15 @@ def online_probes(lb: dict[str, Any]) -> int:
                if isinstance(p, dict) and str(p.get("status") or "").lower() in HEALTHY_STATUSES)
 
 
+def hub_scope_text(lb: dict[str, Any]) -> str:
+    """Measured and online hubs as two separate facts: a latency inside the rolling window says nothing about whether that
+    hub's probe is online now."""
+    measured = measured_hubs_of(lb)
+    names = f" ({', '.join(measured)})" if measured else ""
+    return (f"{len(measured)} measured {'hub' if len(measured) == 1 else 'hubs'}{names}, "
+            f"{online_probes(lb)}/{len(hubs_of(lb))} online hubs")
+
+
 def collection_mode(lb: dict[str, Any]) -> str:
     """Explicit ``collection_mode`` wins; without it, zero heartbeating probes means a baseline preview."""
     explicit = lb.get("collection_mode")
@@ -291,7 +301,8 @@ def _snapshot_md(lb: dict[str, Any]) -> list[str]:
     lines = [f"> collection_mode=`{_md(s['collection_mode'])}` · observed_at=`{_md(s['observed_at'])}` · "
              f"measurement_window=`{_md(fmt_window(s['measurement_window']))}` · online_probes={s['online_probes']}/{n}", ""]
     preview = [f"> **Single-vantage baseline preview — not live {n}-city multi-region cloud measurement.**", ""]
-    return lines + (preview if is_baseline_preview(lb) else [])
+    paused = [f"> **{ranking_notice(lb)}**", ""] if ranking_paused(lb) else []
+    return lines + paused + (preview if is_baseline_preview(lb) else [])
 
 
 def _workload_tables_md(lb: dict[str, Any], prefix: str = "") -> list[str]:
@@ -352,7 +363,8 @@ def render_leaderboard_md(lb: dict[str, Any]) -> str:
     samples, provs = race_providers(lb)
     if samples and provs:
         lines += [f"## 4. Live Head Freshness Race ({freshness_vantage_label(lb)}, Δ vs first-seen)", "",
-                  "| Block | Leader (#1) | " + " | ".join(f"Δ {_md(p)}" for p in provs) + " | Notes |",
+                  f"| Block | {'First Seen' if ranking_paused(lb) else 'Leader (#1)'} | "
+                  + " | ".join(f"Δ {_md(p)}" for p in provs) + " | Notes |",
                   "|---:|---|" + "|".join(["---:"] * len(provs)) + "|---|"]
         for s in samples:
             d = s.get("deltas_ms") or {}
@@ -390,6 +402,7 @@ def render_llms_txt(lb: dict[str, Any], pages: list[str] | None = None, paid: bo
         f"- Tier: `{lb.get('tier', 'public')}` (Strict Paid vs Public isolation)",
         f"- collection_mode: `{mode}`; online probes {snap['online_probes']}/{len(hubs)}",
         f"- observed_at: `{snap['observed_at']}`; measurement_window: `{fmt_window(snap['measurement_window'])}`",
+        f"- {ranking_notice(lb)}" if ranking_paused(lb) else
         f"- Current Top 3 (6-Dim Composite, ranked rows only): {top3}",
         f"- Probe Regions (Third-Party Multi-Region Cloud, {len(hubs)} hubs): {', '.join(hubs)}",
         f"- Scoring: {', '.join(f'{label} {w}%' for _, label, w in tier_dimensions(lb))}; rows below "
@@ -464,16 +477,20 @@ def render_compare_json(lb: dict[str, Any], prov_a: dict[str, Any], prov_b: dict
     slug, tier = compare_slug(na, nb), lb.get("tier", "public")
     import render_agent as ag
     pdoc = pricing_doc or lb.get("pricing_panorama")
-    scope = "full_benchmark" if provider_score(prov_a) is not None and provider_score(prov_b) is not None else "pricing_and_capabilities"
+    scope = "full_benchmark" if is_benchmarked(prov_a) and is_benchmarked(prov_b) else "pricing_and_capabilities"
     md_url = f"/api/v1/paid/compare/{slug}.md" if tier == "paid" else f"/api/v1/compare/{slug}.md"
+    summary = _metric_rows(SUMMARY_METRICS, va, vb, na, nb)
+    if ranking_paused(lb):  # cross-hub figures from too few regions name no winner; the per-city rows still do
+        summary = [dict(m, winner=None) for m in summary]
     return {
         "schema_version": 1, "kind": "compare", "tier": tier, "benchmark_scope": scope,
+        "global_ranking": lb.get("global_ranking"),
         "snapshot_timestamp_utc": lb.get("snapshot_timestamp_utc"), "generated_at_utc": lb.get("generated_at_utc"),
         **snapshot_meta(lb), "slug": slug, "html_url": compare_html_path(tier, slug), "api_url": compare_api_path(tier, slug),
         "markdown_url": md_url, "answer_summary": ag.answer_first_compare_summary(lb, prov_a, prov_b, pdoc),
         "providers": [{"name": n, "slug": slugify_provider(n), **provider_meta(lb, r)} for n, r in ((na, prov_a), (nb, prov_b))],
         "pricing": {na: ag.pricing_snapshot_for(prov_a, pdoc), nb: ag.pricing_snapshot_for(prov_b, pdoc)},
-        "summary": _metric_rows(SUMMARY_METRICS, va, vb, na, nb), "dimensions": dims, "hubs": hubs,
+        "summary": summary, "dimensions": dims, "hubs": hubs,
         "hub_wins": {n: sum(1 for h in hubs if h["faster"] == n) for n in (na, nb)},
         "real_workload": _metric_rows(WORKLOAD_METRICS, wa, wb, na, nb), "real_workload_note": ESTIMATE_NOTE,
         "chains": {na: wa["chains"], nb: wb["chains"]}, "methodology": lb.get("methodology") or {},

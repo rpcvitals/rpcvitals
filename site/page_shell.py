@@ -493,7 +493,9 @@ def _ld_page(
 
 
 def _snap(lb: dict[str, Any]) -> str:
-    return f"Snapshot: {_time(lb.get('snapshot_timestamp_utc'))}"
+    """Snapshot time for the page header, followed by the pause notice so no page can omit it."""
+    notice = f" &middot; <strong class='rank-paused'>{esc(ai.ranking_notice(lb))}</strong>" if ai.ranking_paused(lb) else ""
+    return f"Snapshot: {_time(lb.get('snapshot_timestamp_utc'))}{notice}"
 
 
 def _section(title: str, *parts: str, attrs: str = "") -> str:

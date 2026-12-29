@@ -1,6 +1,6 @@
 # RPCVitals aggregator: one deterministic pipeline per run (bootstrap-aggregator.sh run):
 #   pull probe .jsonl -> /var/lib/rpcvitals/ingest
-#   aggregator/run_aggregator.py --db /var/lib/rpcvitals/rpcvitals.sqlite3 --ingest-dir /var/lib/rpcvitals/ingest
+#   aggregator/run_aggregator.py --db /var/lib/rpcvitals/rpcvitals-v3.sqlite3 --ingest-dir /var/lib/rpcvitals/ingest
 #     --out-dir /var/lib/rpcvitals/snapshots --build-out /var/lib/rpcvitals/dist --env rpcvitals-prod
 #   publish-pages.sh (neutrality gate -> Pages deploy of dist/ + functions/ (hosted /mcp) -> R2 evidence_public.jsonl only)
 # Monitoring label: env=rpcvitals-prod (journald field ENV, process env RPCVITALS_ENV).

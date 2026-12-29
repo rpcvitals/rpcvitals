@@ -37,8 +37,9 @@ from probe_lib import MIN_P95_SAMPLES, MIN_P99_SAMPLES, exact_quantiles, median_
 
 DEFAULT_CONFIG = REPO_ROOT / "config" / "providers.example.json"
 SCHEMA_VERSION = 1
-EU_CONTINENT = "EU"
-APAC_CONTINENTS = ("AS", "OC")
+# Every continent maps to exactly one published vantage; an unlisted one only appears in the hub matrix.
+VANTAGE_BY_CONTINENT = {"EU": "eu_vantage", "AS": "apac_vantage", "APAC": "apac_vantage", "OC": "apac_vantage",
+                        "NA": "na_vantage", "SA": "sa_vantage"}
 FRESHNESS_SAMPLES_MAX = 20
 TREND_DAYS = 7
 EXIT_BUSY = 75  # EX_TEMPFAIL: another aggregator instance holds the DB lock
@@ -160,6 +161,18 @@ def configured_providers(cfg: dict[str, Any], tier: str) -> list[str] | None:
             and (p.get("public_eth_url") or p.get("public_chains"))]
 
 
+def product_providers(cfg: dict[str, Any], tier: str) -> set[str] | None:
+    """The configured providers whose measurements may date a snapshot or admit a region: on the public tier only
+    ``endpoint_kind`` product (declared, or undeclared with a public Ethereum URL), never a ``demo`` reference. A paid
+    endpoint is always the vendor's product (``None``: config lists no provider)."""
+    names = configured_providers(cfg, tier)
+    if names is None or tier == "paid":
+        return None if names is None else set(names)
+    kinds = {str(p.get("name")): (str(p.get("endpoint_kind") or "").strip().lower(), p.get("public_eth_url"))
+             for p in cfg["providers"] if isinstance(p, dict)}
+    return {n for n in names if kinds[n][0] == "product" or (kinds[n][0] != "demo" and kinds[n][1])}
+
+
 def _rget(row: Any, key: str, default: Any = None) -> Any:
     if isinstance(row, dict):
         return row.get(key, default)
@@ -182,16 +195,26 @@ def _coverage_status(attempted: int, succeeded: int, warm_samples: int) -> str:
     return "no_warm_samples" if succeeded else "all_failed"
 
 
-def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list[str] | None = None) -> dict[str, Any]:
-    """8-hub P50 matrix, EU/APAC per-method POST P50, 24h reliability, multichain matrix, coverage (one tier).
+def region_index(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """``probe_regions`` by id: the only source of a region's canonical city and continent."""
+    return {str(r["id"]): r for r in cfg.get("probe_regions") or [] if isinstance(r, dict) and r.get("id")}
 
+
+def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list[str] | None = None,
+                      regions: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """8-hub P50 matrix, per-vantage method POST P50, 24h reliability, multichain matrix, coverage (one tier).
+
+    City and continent come from ``regions`` (see ``region_index``) by ``region_id``; the labels a probe reports are only
+    used for a region the config does not know, so a probe running an older config still lands on its canonical hub.
     One population per figure: every latency quantile is exact over the pooled individual request samples
     (``raw_samples_ms``), so batch quantiles are never aggregated again. Everything except ``multichain_matrix`` is
     ``eth`` only. Survivor-bias free: a partially failed batch keeps its valid samples, all of its attempts stay in the
-    reliability denominator, and an all-failed hub/method is published as ``null``."""
+    reliability denominator, and an all-failed hub/method is published as ``null``. A ``null`` hub alone does not say why:
+    ``hub_requests`` carries the real request counts that tell a failure from nothing sent or no warm sample."""
     tree = lambda: defaultdict(lambda: defaultdict(list))  # noqa: E731 - no per-row default allocations
     hub_vals: dict[str, dict[str, list[float]]] = tree()
-    vantage_vals: dict[str, dict[str, dict[str, list[float]]]] = {"eu_vantage": tree(), "apac_vantage": tree(), "na_vantage": tree()}
+    hub_counts: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    vantage_vals: dict[str, dict[str, dict[str, list[float]]]] = {v: tree() for v in VANTAGE_BY_CONTINENT.values()}
     chain_vals: dict[str, dict[str, list[float]]] = tree()
     region_vals: dict[str, dict[str, list[float]]] = tree()
     method_counts: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
@@ -219,16 +242,21 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
         if not ok or not samples:
             err = str(r["error"] or ("no_warm_samples" if ok else "unknown")).split(":")[0][:40]
             bucket["errors"][err] = bucket["errors"].get(err, 0) + 1
-        if rid := _rget(r, "region_id"):
+        rid = _rget(r, "region_id")
+        if rid:
             region_vals[prov][str(rid)] += samples
-        if r["city"]:  # extending with nothing still registers the attempt: an all-failed hub/method publishes null
-            hub_vals[str(r["city"])][prov] += samples
-            cont = r["continent"]
-            vantage = "eu_vantage" if cont == EU_CONTINENT else ("apac_vantage" if cont in APAC_CONTINENTS else "na_vantage")
-            vantage_vals[vantage][prov][method] += samples
+        region = (regions or {}).get(str(rid)) or r
+        if city := _rget(region, "city"):  # extending with nothing still registers the attempt: all-failed publishes null
+            hub_vals[str(city)][prov] += samples
+            hub_counts[str(city)][prov][0] += att
+            hub_counts[str(city)][prov][1] += succ
+            if vantage := VANTAGE_BY_CONTINENT.get(str(_rget(region, "continent"))):
+                vantage_vals[vantage][prov][method] += samples
 
     ordered = hubs + sorted(c for c in hub_vals if c not in hubs)
     hub_matrix = {c: {p: _median(v) for p, v in sorted(hub_vals[c].items())} for c in ordered if c in hub_vals}
+    hub_requests = {c: {p: {"request_attempts": a, "request_successes": s} for p, (a, s) in sorted(hub_counts[c].items())}
+                    for c in hub_matrix}
     post = {vk: {p: {m: _median(v) for m, v in sorted(ms.items())} for p, ms in sorted(vv.items())}
             for vk, vv in vantage_vals.items() if vk in ("eu_vantage", "apac_vantage") or vv}
     method_rel = {
@@ -258,8 +286,9 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
     coverage = {p: {"records": b["total"], "ok_records": b["ok"],
                     "status": _coverage_status(b["attempted"], b["succeeded"], len(b["samples"]))}
                 for p in (configured if configured is not None else sorted(rel)) for b in (rel.get(p) or empty,)}
-    return {"competitor_8hub_post_p50_ms": hub_matrix, "post_p50_ms": post, "method_reliability": method_rel,
-            "reliability_24h": reliability, "multichain_matrix": multichain, "providers_coverage": coverage}
+    return {"competitor_8hub_post_p50_ms": hub_matrix, "hub_requests": hub_requests, "post_p50_ms": post,
+            "method_reliability": method_rel, "reliability_24h": reliability, "multichain_matrix": multichain,
+            "providers_coverage": coverage}
 
 
 def aggregate_freshness(rows: list[sqlite3.Row]) -> dict[str, Any]:
@@ -326,13 +355,34 @@ def build_trend_7d(conn: sqlite3.Connection, tier: str, now: float, env: str = s
     return {"chain": "eth", "days": days, "p50_ms": dict(sorted(series.items()))}
 
 
-def build_probes_status(conn: sqlite3.Connection, cfg: dict[str, Any], now: float, stale_secs: float,
-                        env: str = store.DEFAULT_ENV) -> list[dict[str, Any]]:
+def last_valid_eth(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str, since: float, now: float,
+                   env: str = store.DEFAULT_ENV) -> dict[str, dict[str, float]]:
+    """``{region_id: {provider: epoch}}`` of the newest successful Ethereum measurement per region and product endpoint of
+    one tier within [since, now]. The single source for regional admission, provider admission and snapshot age: a failed
+    batch, another chain, another tier or a demo endpoint is no evidence for any of them."""
+    products = product_providers(cfg, tier)
+    out: dict[str, dict[str, float]] = {}
+    for r in conn.execute(
+        "SELECT region_id, provider, MAX(ts_epoch) AS m FROM latency_samples WHERE tier = ? AND env = ? AND chain = 'eth' "
+        "AND ts_epoch >= ? AND ts_epoch <= ? AND json_extract(raw, '$.raw_samples_ms[0]') IS NOT NULL "
+        "GROUP BY region_id, provider ORDER BY region_id, provider", (tier, env, since, now),
+    ):
+        if products is None or r["provider"] in products:
+            out.setdefault(r["region_id"], {})[r["provider"]] = float(r["m"])
+    return out
+
+
+def build_probes_status(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str, now: float, stale_secs: float,
+                        env: str, valid_eth: dict[str, dict[str, float]]) -> list[dict[str, Any]]:
+    """Fleet status as seen by one ``tier``: only heartbeats and Ethereum samples of that tier count.
+    ``eth_sample_utc_by_provider`` dates the newest valid Ethereum sample of every product endpoint (see
+    ``last_valid_eth``) and ``last_eth_sample_utc`` is the newest of those, so a probe that merely heartbeats is
+    distinguishable from one that measures."""
     latest: dict[str, sqlite3.Row] = {}
     for r in conn.execute(
         "SELECT h.* FROM probe_heartbeats h JOIN (SELECT region_id, MAX(ts_epoch) AS m FROM probe_heartbeats "
-        "WHERE env = ? GROUP BY region_id) x ON h.region_id = x.region_id AND h.ts_epoch = x.m WHERE h.env = ?",
-        (env, env),
+        "WHERE tier = ? AND env = ? GROUP BY region_id) x ON h.region_id = x.region_id AND h.ts_epoch = x.m "
+        "WHERE h.tier = ? AND h.env = ?", (tier, env, tier, env),
     ):
         latest[r["region_id"]] = r
     out: list[dict[str, Any]] = []
@@ -343,11 +393,14 @@ def build_probes_status(conn: sqlite3.Connection, cfg: dict[str, Any], now: floa
     for reg in regions:
         hb = latest.get(str(reg.get("id")))
         age = (now - float(hb["ts_epoch"])) if hb else None
+        eth = valid_eth.get(str(reg.get("id"))) or {}
         out.append({
             "region_id": reg.get("id"), "city": reg.get("city"), "country": reg.get("country"),
             "continent": reg.get("continent"), "cloud_provider": hb["cloud_provider"] if hb else reg.get("cloud_hint"),
             "asn": (hb["asn"] if (hb and hb["asn"]) else None), "last_heartbeat_utc": hb["ts_utc"] if hb else None,
             "heartbeat_age_secs": _round(age, 0) if age is not None else None,
+            "last_eth_sample_utc": store.utc_iso(max(eth.values())) if eth else None,
+            "eth_sample_utc_by_provider": {p: store.utc_iso(ts) for p, ts in eth.items()},
             "ntp_offset_ms": hb["ntp_offset_ms"] if hb else None,
             "status": "online" if (age is not None and -store.MAX_FUTURE_SKEW_SECS <= age <= stale_secs) else "stale",
         })
@@ -356,27 +409,18 @@ def build_probes_status(conn: sqlite3.Connection, cfg: dict[str, Any], now: floa
 
 def _latest_observed_epoch(conn: sqlite3.Connection, tier: str, since: float, now: float,
                            env: str) -> float | None:
-    """Latest real observation timestamp within [since, now] across probe tables for ``tier``."""
-    vals: list[float] = []
-    for table in ("latency_samples", "freshness_samples", "workload_samples"):
-        row = conn.execute(
-            f"SELECT MAX(ts_epoch) AS m FROM {table} WHERE tier = ? AND ts_epoch >= ? AND ts_epoch <= ? AND env = ?",
-            (tier, since, now, env),
-        ).fetchone()
-        if row and row["m"] is not None:
-            vals.append(float(row["m"]))
-    if tier == "public":
-        row = conn.execute(
-            "SELECT MAX(ts_epoch) AS m FROM probe_heartbeats WHERE ts_epoch >= ? AND ts_epoch <= ? AND env = ?",
-            (since, now, env),
-        ).fetchone()
-        if row and row["m"] is not None:
-            vals.append(float(row["m"]))
-    return max(vals) if vals else None
+    """Latest record of ``tier`` within [since, now], heartbeats excluded. It only dates a snapshot without any valid
+    Ethereum measurement, which the publish guard refuses (``latest_valid_eth_utc`` is null then)."""
+    rows = [conn.execute(
+        f"SELECT MAX(ts_epoch) FROM {table} WHERE tier = ? AND ts_epoch >= ? AND ts_epoch <= ? AND env = ?",
+        (tier, since, now, env),
+    ).fetchone() for table in ("latency_samples", "freshness_samples", "workload_samples")]
+    return max((float(r[0]) for r in rows if r[0] is not None), default=None)
 
 
 def build_tier_snapshot(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str, *, now: float, window_hours: float,
-                        env: str, probes: list[dict[str, Any]], stale_secs: float = 300.0) -> dict[str, Any]:
+                        env: str, probes: list[dict[str, Any]] | None = None, stale_secs: float = 300.0) -> dict[str, Any]:
+    """Snapshot of one tier; ``probes`` defaults to the fleet status of that same tier."""
     since = now - window_hours * 3600.0
     q = "SELECT {} FROM {} WHERE tier = ? AND ts_epoch >= ? AND ts_epoch <= ? AND env = ?"  # order-independent agg
     qo = q + " ORDER BY ts_epoch, record_id"  # freshness tie-break depends on order; deterministic workload order
@@ -385,11 +429,15 @@ def build_tier_snapshot(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str
     configured = configured_providers(cfg, tier)
     wl = [r for r in conn.execute(qo.format(_WL_COLS, "workload_samples"), (tier, since, now, env))
           if configured is None or r["provider"] in configured]
-    obs = _latest_observed_epoch(conn, tier, since, now, env)
+    valid_eth = last_valid_eth(conn, cfg, tier, since, now, env)
+    # The ranked population dates the snapshot: a newer record of another chain, a failure or a demo endpoint never does.
+    eth_obs = max((ts for seen in valid_eth.values() for ts in seen.values()), default=None)
+    obs = eth_obs if eth_obs is not None else _latest_observed_epoch(conn, tier, since, now, env)
     snap: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION, "kind": "aggregate_snapshot", "tier": tier, "env": env,
         "timestamp_utc": store.utc_iso(obs if obs is not None else now),
         "observed_at": store.utc_iso(obs) if obs is not None else None,
+        "latest_valid_eth_utc": store.utc_iso(eth_obs) if eth_obs is not None else None,
         "build_timestamp_utc": store.utc_iso(now),
         "probe_stale_secs": stale_secs,
         "window_hours": window_hours,
@@ -412,32 +460,28 @@ def build_tier_snapshot(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str
         "sample_counts": {"latency": len(lat), "freshness": len(fresh), "workload": len(wl)},
     }
     hubs = [str(r["city"]) for r in cfg.get("probe_regions") or [] if r.get("city")]
-    snap.update(aggregate_latency(lat, hubs, configured))
+    snap.update(aggregate_latency(lat, hubs, configured, region_index(cfg)))
     snap["freshness_race_eu"] = aggregate_freshness(fresh)
     snap["real_workload"] = aggregate_workload(wl)
     snap["trend_7d"] = build_trend_7d(conn, tier, now, env, configured)
-    snap["probes_status"] = probes
+    snap["probes_status"] = build_probes_status(conn, cfg, tier, now, stale_secs, env, valid_eth) if probes is None else probes
     return _redact_obj(snap)
 
 
 def _belongs(obj: Any, tier: str) -> bool:
-    """Evidence of ``tier``: a record of that tier, or a tier-neutral heartbeat (public tier only)."""
-    return isinstance(obj, dict) and (obj.get("tier") == tier if obj.get("kind") != "heartbeat" else tier == "public")
+    """Evidence of ``tier``: a record, heartbeats included, that names exactly that tier."""
+    return isinstance(obj, dict) and obj.get("tier") == tier
 
 
 def export_evidence(conn: sqlite3.Connection, since: float, now: float, tier: str,
                     env: str = store.DEFAULT_ENV) -> tuple[str, int]:
-    """Redacted raw evidence of exactly one env + tier; tier-neutral heartbeats ship with the public tier only."""
+    """Redacted raw evidence of exactly one env + tier."""
     if tier not in store.TIERS:
         raise ValueError(f"unknown tier {tier!r}")
-    sel = "SELECT ts_epoch, record_id, raw FROM {} WHERE {}ts_epoch >= ? AND ts_epoch <= ? AND env = ?"
-    queries = [(sel.format(t, "tier = ? AND "), (tier, since, now, env)) for t in store.RAW_TABLES
-               if t != "probe_heartbeats"]
-    if tier == "public":
-        queries.append((sel.format("probe_heartbeats", ""), (since, now, env)))
     lines: list[tuple[float, str, str]] = []
-    for sql, params in queries:
-        for r in conn.execute(sql, params):
+    for table in store.RAW_TABLES:
+        for r in conn.execute(f"SELECT ts_epoch, record_id, raw FROM {table} WHERE tier = ? AND ts_epoch >= ? "
+                              "AND ts_epoch <= ? AND env = ?", (tier, since, now, env)):
             try:
                 obj = _redact_obj(json.loads(r["raw"]))
                 line = json.dumps(obj, ensure_ascii=False, sort_keys=True, allow_nan=False)
@@ -588,8 +632,8 @@ def _run_locked(args: argparse.Namespace, db_path: pathlib.Path, now: float,
             problems.append(store.error_tag("rollups", exc))
 
         since = now - args.window_hours * 3600.0
-        probes = build_probes_status(conn, cfg, now, args.stale_secs, args.env)
         written, n_evidence = [], {}
+        probes_online = 0
         tiers = _tiers_with_data(conn, since, now, args.env)
         for tier in store.TIERS:
             snap_path, ev_path = out_dir / f"snapshot_{tier}.json", out_dir / f"evidence_{tier}.jsonl"
@@ -597,8 +641,11 @@ def _run_locked(args: argparse.Namespace, db_path: pathlib.Path, now: float,
                 for stale in (snap_path, ev_path):
                     stale.unlink(missing_ok=True)
                 continue
-            write_json(snap_path, build_tier_snapshot(conn, cfg, tier, now=now, window_hours=args.window_hours,
-                                                      env=args.env, probes=probes, stale_secs=args.stale_secs))
+            snap = build_tier_snapshot(conn, cfg, tier, now=now, window_hours=args.window_hours, env=args.env,
+                                       stale_secs=args.stale_secs)
+            write_json(snap_path, snap)
+            if tier == "public":
+                probes_online = sum(p["status"] == "online" for p in snap["probes_status"])
             evidence, n_evidence[tier] = export_evidence(conn, since, now, tier, args.env)
             write_text_atomic(ev_path, evidence)
             written += [snap_path.name, ev_path.name]
@@ -607,8 +654,7 @@ def _run_locked(args: argparse.Namespace, db_path: pathlib.Path, now: float,
         conn.close()
 
     result: dict[str, Any] = {"ok": not problems, "ingest": ingest, "disk_guard": guard["status"], "written": written,
-                              "evidence_records": n_evidence,
-                              "probes_online": sum(p["status"] == "online" for p in probes)}
+                              "evidence_records": n_evidence, "probes_online": probes_online}
     if problems:
         result["errors"] = problems
     if args.build_out:

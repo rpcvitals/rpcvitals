@@ -331,7 +331,6 @@ def render_compare_og_svg(site_cfg: dict[str, Any], prov_a: dict[str, Any], prov
     cfg = site_cfg if isinstance(site_cfg, dict) else {}
     brand = str(cfg.get("brand_name") or icons.BRAND_NAME)
     tagline = str(cfg.get("brand_tagline") or icons.BRAND_TAGLINE)
-    origin = str(cfg.get("site_origin") or "")
     pa, pb = _prov(prov_a), _prov(prov_b)
     a_name, b_name = _name(pa, "Provider A"), _name(pb, "Provider B")
     sa = _dim_scores(pa.get("dimension_scores") or pa.get("scores"))
@@ -355,12 +354,13 @@ def render_compare_og_svg(site_cfg: dict[str, Any], prov_a: dict[str, Any], prov
                + _text(OG_W - 64, 96, "6-Dim Head-to-Head", 24, MUTED, "end"))
     for x0, p, name, color in ((64, pa, a_name, SERIES_A), (624, pb, b_name, SERIES_B)):
         total, p50 = _score(p.get("overall_score")), _num(p.get("global_hub_p50_ms"))
+        scope = "Region" if str(p.get("rank_status")).startswith("paused") else "Global"
         out.append(f'<rect x="{x0}" y="184" width="512" height="232" rx="16" fill="{SURFACE}" stroke="{GRID}"/>'
                    f'<rect x="{x0}" y="184" width="512" height="6" rx="3" fill="{color}"/>'
                    + _text(x0 + 32, 238, _short(name, 24), 34, TEXT, extra='font-weight="700"')
                    + _text(x0 + 32, 344, _f1(total), 104, TEXT, extra='font-weight="800"')
                    + _text(x0 + 480, 344, "/ 100 · 6-Dim Score", 22, MUTED, "end")
-                   + _text(x0 + 32, 394, f"Global P50 {_ms(p50)} ms", 26, MUTED))
+                   + _text(x0 + 32, 394, f"{scope} P50 {_ms(p50)} ms", 26, MUTED))
     out.append(_text(600, 312, "VS", 30, MUTED, "middle", 'font-weight="700"'))
     col = (OG_W - 128) / len(DIM_ORDER)
     for i, dim in enumerate(DIM_ORDER):
@@ -372,7 +372,7 @@ def render_compare_og_svg(site_cfg: dict[str, Any], prov_a: dict[str, Any], prov
                    + _text(x + 6, 507, f"{_f1(va)} vs {_f1(vb)}", 18, TEXT, "middle"))
     out.append(_text(64, 560, summary, 24, TEXT)
                + f'<line x1="64" x2="{OG_W - 64}" y1="584" y2="584" stroke="{GRID}"/>'
-               + _text(64, 612, origin, 20, MUTED)
+               + _text(64, 612, str(cfg.get("site_origin") or ""), 20, MUTED)
                + _text(OG_W - 64, 612, "Independent third-party RPC benchmark", 20, MUTED, "end"))
     return "".join(out) + "</svg>"
 

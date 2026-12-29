@@ -268,9 +268,7 @@ def _build_getlogs(lb: dict[str, Any], pdoc: dict[str, Any] | None, stat: dict[s
 
 def _build_freshness(lb: dict[str, Any], pdoc: dict[str, Any] | None, stat: dict[str, Any]) -> tuple[list[str], list[tuple[str, str]], list[str]]:
     vantage = ai.freshness_vantage_label(lb)
-    m_hubs = ai.measured_hubs_of(lb)
-    n_hubs = len(ai.hubs_of(lb))
-    provs = sorted(lb.get("providers") or [], key=lambda r: (
+    provs = list(lb.get("providers") or []) if ai.ranking_paused(lb) else sorted(lb.get("providers") or [], key=lambda r: (
         ai.num(r.get("total_data_freshness_ms")) is None, ai.num(r.get("total_data_freshness_ms")) or 1e9))
     trs = []
     for r in provs:
@@ -282,13 +280,11 @@ def _build_freshness(lb: dict[str, Any], pdoc: dict[str, Any] | None, stat: dict
                    f"<td{rh._dv(r.get('reliability_pct'))}>{rh._val(r.get('reliability_pct'), '%', 2)}</td>"
                    f"<td{rh._dv(sc.get('freshness'))}>{rh._val(sc.get('freshness'))}</td>"
                    f"<td{rh._dv(sc.get('reliability'))}>{rh._val(sc.get('reliability'))}</td></tr>")
-    hub_note = (f"Currently measured from {len(m_hubs)}/{n_hubs} online hub(s) ({', '.join(m_hubs)})"
-                if m_hubs else f"0/{n_hubs} hubs online in this snapshot")
     sec1 = rh._section(
         f"WebSocket Head Freshness & Total Data Freshness ({rh.esc(vantage)})",
         seo._p(f"Raw HTTP latency alone can be gamed by serving stale cached block headers. Total Data Freshness combines "
                f"head-block arrival lag versus the first-seen block with real JSON-RPC POST response latency, measuring the "
-               f"true time from an on-chain state change to a usable response. Observation scope: {rh.esc(hub_note)}; "
+               f"true time from an on-chain state change to a usable response. Observation scope: {rh.esc(ai.hub_scope_text(lb))}; "
                "inspect live probe health and NTP clock drift on <a href='/status/'>/status/</a>."),
         rh._table(["Provider", "Total Data Freshness", "Real POST P50", "Reliability",
                    "Freshness Score", "Reliability & WS Score"], trs),
@@ -300,7 +296,7 @@ def _build_freshness(lb: dict[str, Any], pdoc: dict[str, Any] | None, stat: dict
          "Total Data Freshness adds block-head propagation lag to RPC execution latency. An endpoint serving a 2-second "
          "stale block in 15 ms delivers older state than an endpoint serving the true tip in 80 ms."),
         ("How many probe hubs are active in the current freshness snapshot?",
-         f"{hub_note}. Freshness race samples are attributed to {vantage} and every probe's cloud, ASN, and NTP drift "
+         f"{ai.hub_scope_text(lb)}. Freshness race samples are attributed to {vantage} and every probe's cloud, ASN, and NTP drift "
          "is published openly on /status/."),
         ("Can WebSocket or HTTP error responses distort latency or freshness rankings?",
          "No. Under NR-07, any response lacking a valid JSON-RPC result or carrying an error object is counted as a failure."),

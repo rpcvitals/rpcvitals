@@ -17,6 +17,7 @@ from typing import Any
 
 DEFAULT_ORIGIN = "https://rpcvitals.com"
 DEFAULT_D1_DB = "rpcvitals-analytics"
+DEFAULT_REQUIRED_REGIONS = 5  # only until the live snapshot publishes its own global_ranking.required_regions
 NOISE_MCP_TARGETS = frozenset({"invalid_method", "nonexistent/method", "foo/bar"})
 
 
@@ -107,13 +108,21 @@ def summarize_ops(
     ]
     lb_provs = list((leaderboard_doc or {}).get("providers") or [])
     ranked_provs = [p.get("provider") for p in lb_provs if p.get("rank_status") == "ranked"]
+    ranking = dict((leaderboard_doc or {}).get("global_ranking") or {})
     pricing_provs = list((pricing_doc or {}).get("providers") or [])
     priced_commercial = [
         p.get("provider") for p in pricing_provs if p.get("has_paid_tier", True) and p.get("effective_usd_per_1m_mix") is not None
     ]
 
     alerts: list[str] = []
-    if probes and len(online_hubs) < 4:
+    if ranking.get("status") == "paused":
+        alerts.append(
+            f"global_ranking_paused: {ranking.get('verified_regions')}/{ranking.get('required_regions')} regions, "
+            f"{ranking.get('distinct_continents')}/{ranking.get('required_continents')} continents verified"
+        )
+    elif ranking.get("status") == "active" and not ranked_provs:
+        alerts.append("global_ranking_empty: quorum met but no provider is ranked")
+    if probes and len(online_hubs) < int(ranking.get("required_regions") or DEFAULT_REQUIRED_REGIONS):
         alerts.append(f"probe_coverage_low: {len(online_hubs)}/{len(probes)} hubs online ({', '.join(online_hubs) or 'none'})")
     if stale_with_hb:
         alerts.append(f"stale_heartbeat_residual: {len(stale_with_hb)} hub(s) with stale historical heartbeat")
@@ -140,6 +149,7 @@ def summarize_ops(
             "stale_with_heartbeat": stale_with_hb,
             "public_providers_total": len(lb_provs),
             "public_providers_ranked": ranked_provs,
+            "global_ranking": ranking,
             "priced_commercial_providers": priced_commercial,
         },
         "alerts": alerts,
@@ -148,11 +158,14 @@ def summarize_ops(
 
 def render_markdown(summary: dict[str, Any]) -> str:
     prod = summary["product"]
+    ranking = prod["global_ranking"]
     lines = [
         "# RPCVitals Operational & Data-Quality Report",
         "",
         f"- Snapshot UTC: `{prod.get('snapshot_timestamp_utc') or 'n/a'}`",
         f"- Online Probes: `{len(prod['online_hubs'])}/{prod['total_hubs']}` ({', '.join(prod['online_hubs']) or 'none'})",
+        f"- Global Ranking: `{ranking.get('status') or 'n/a'}` ({ranking.get('verified_regions', '-')}/{ranking.get('required_regions', '-')} "
+        f"regions, {ranking.get('distinct_continents', '-')}/{ranking.get('required_continents', '-')} continents verified)",
         f"- Public Tier Providers: `{prod['public_providers_total']}` total, `{len(prod['public_providers_ranked'])}` ranked",
         f"- Priced Commercial Providers: `{len(prod['priced_commercial_providers'])}`",
         f"- Total Analytics Events: `{summary['total_events']}` | AI Bot Fetches: `{summary['ai_bot_fetches']}` "

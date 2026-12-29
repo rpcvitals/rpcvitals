@@ -43,7 +43,7 @@ EVIDENCE_FIELDS = frozenset({
     "workload", "ok", "latency_ms", "p50_ms", "p95_ms", "p99_ms", "samples", "http_codes", "error", "block",
     "block_span", "est_1m_backfill_secs", "deltas_ms", "leader", "slot_timestamp", "metric", "value", "redacted", "source",
     # Request-level inputs of every published quantile, and the two fields that prove no warmup / cold request is among them.
-    "raw_samples_ms", "attempted_count", "success_count", "warmup_ok", "reused_count", "transport"})
+    "raw_samples_ms", "attempted_count", "success_count", "warmup_ok", "reused_count", "transport", "collector_role"})
 EVIDENCE_SOURCES = ("probe_raw", "snapshot_reconstruction")
 PREVIOUS_BUILD_MARKERS = ("index.html", "llms.txt")
 # Internal links rewritten to the canonical directory routes / real API paths actually materialized below.
@@ -96,8 +96,7 @@ def sanitize_evidence_line(raw: str, tier: str, excluded: set[str]) -> dict[str,
         obj = json.loads(raw)
     except ValueError:
         return None
-    if (not isinstance(obj, dict) or obj.get("provider") in excluded
-            or obj.get("kind") != "heartbeat" and obj.get("tier") != tier):
+    if not isinstance(obj, dict) or obj.get("provider") in excluded or obj.get("tier") != tier:
         return None  # strict tier isolation: a tier's evidence file only ever carries that tier
     rec = sanitizer.sanitize_record({k: v for k, v in obj.items() if k in EVIDENCE_FIELDS})
     if isinstance(rec.get("deltas_ms"), dict):
@@ -278,7 +277,8 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
         p50_all = lb.get("multichain_matrix") or {}
         for c, label in chains:
             c_rows = [{"provider": r.get("provider"), "p50_ms": (p50_all.get(c) or {}).get(r.get("provider"))} for r in (lb.get("providers") or [])]
-            _write(root / "og" / "chains" / f"{ai.slugify_provider(c)}.png", og_png.render_chain_og_png(cfg, label, c_rows))
+            _write(root / "og" / "chains" / f"{ai.slugify_provider(c)}.png",
+                   og_png.render_chain_og_png(cfg, label, c_rows, paused=ai.ranking_paused(lb)))
     pricing_md = pricing_model.render_pricing_md(pricing_doc) if pricing_doc is not None and hasattr(pricing_model, "render_pricing_md") else ""
     _write(root / "llms.txt", ai.render_llms_txt(lb, pages, paid_lb is not None, pricing_doc=pricing_doc))
     _write(root / "llms-full.txt", ai.render_llms_full_txt(lb, md, wl_md, pages, paid_lb is not None, pricing_doc=pricing_doc, pricing_md=pricing_md))

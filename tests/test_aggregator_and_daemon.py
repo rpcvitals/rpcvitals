@@ -9,6 +9,8 @@ import json
 import os
 import pathlib
 import random
+import re
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -62,7 +64,8 @@ def _rec(kind: str, ts: float, region: dict, tier: str | None = None, **extra) -
 
 def build_probe_files(ingest: pathlib.Path, now: float) -> None:
     for ri, region in enumerate(REGIONS):
-        recs = [_rec("heartbeat", now - 30, region, ntp_offset_ms=0.25 * (ri + 1), daemon_version="test")]
+        recs = [_rec("heartbeat", now - 30, region, tier, ntp_offset_ms=0.25 * (ri + 1), daemon_version="test")
+                for tier in TIER_BASE]
         for tier, base in TIER_BASE.items():
             for pi, prov in enumerate(PROVIDERS):
                 p50 = base + ri * 10 + pi
@@ -148,8 +151,8 @@ class TestAggregatorEndToEnd(unittest.TestCase):
                 self.assertNotIn(secret, text)
             lines = [json.loads(ln) for ln in text.splitlines()]
             self.assertTrue(lines)
-            self.assertEqual({ln.get("tier") for ln in lines if ln["kind"] != "heartbeat"}, {tier})
-            self.assertEqual(any(ln["kind"] == "heartbeat" for ln in lines), tier == "public")
+            self.assertEqual({ln.get("tier") for ln in lines}, {tier}, "heartbeats are tier-bound like every other record")
+            self.assertTrue(any(ln["kind"] == "heartbeat" for ln in lines))
             self.assertIn("<redacted>", text)
         for name in ("snapshot_public.json", "snapshot_paid.json"):
             snap_text = (self.out / name).read_text(encoding="utf-8")
@@ -254,7 +257,7 @@ class TestAggregatorEndToEnd(unittest.TestCase):
             evidence = (dest / "api" / "v1" / "evidence" / "latest.jsonl").read_text(encoding="utf-8")
             self.assertFalse(any(s in evidence for s in SECRETS))
             recs = [json.loads(ln) for ln in evidence.splitlines()]
-            self.assertEqual({r.get("tier") for r in recs if r.get("kind") != "heartbeat"}, {tier})
+            self.assertEqual({r.get("tier") for r in recs}, {tier})
         lb = json.loads((build / "api" / "v1" / "leaderboard.json").read_text(encoding="utf-8"))
         self.assertEqual(lb["tier"], "public")
         measured = [r for r in lb["providers"] if r["global_hub_p50_ms"] is not None]
@@ -393,7 +396,7 @@ class TestIngestFastPath(unittest.TestCase):
                 rec = _rec("workload", ts, region, tier, provider=prov, chain="eth", workload="getlogs_1000", ok=True,
                            latency_ms=300.0 + i % 7, block_span=1000, est_1m_backfill_secs=300.0, seq=i)
             elif i % 10 == 3:
-                rec = _rec("heartbeat", ts, region, ntp_offset_ms=0.1, daemon_version="test", seq=i)
+                rec = _rec("heartbeat", ts, region, tier, ntp_offset_ms=0.1, daemon_version="test", seq=i)
             else:
                 rec = _rec("latency", ts, region, tier, provider=prov, chain="eth", method="eth_blockNumber", ok=True,
                            p50_ms=100.0 + i % 13, p95_ms=115.0, p99_ms=120.0, samples=5, seq=i)
@@ -428,7 +431,7 @@ class TestIngestFastPath(unittest.TestCase):
                      ok=True, p50_ms=12.5, samples=3),
                 _rec("latency", now - 9, REGIONS[1], "paid", provider=PB, chain="eth", method="eth_call", ok=False,
                      **_dirty_extra()),
-                {k: v for k, v in _rec("heartbeat", now - 8, REGIONS[2], ntp_offset_ms=0.2).items() if k != "record_id"},
+                {k: v for k, v in _rec("heartbeat", now - 8, REGIONS[2], "public", ntp_offset_ms=0.2).items() if k != "record_id"},
                 _rec("workload", now - 7, REGIONS[3], "public", provider=PA, workload="deep_archive", ok=True,
                      latency_ms=1e400)]
         out = []
@@ -623,6 +626,18 @@ class TestDaemonConcurrency(unittest.TestCase):
         eth = [name for name, _url in daemon.lib.get_providers_for_chain(CFG, "eth", "public")]
         wl = [r["provider"] for r in recs if r["kind"] == "workload"]
         self.assertEqual(wl, [p for p in eth for _ in range(2)])
+
+    def test_deployed_database_never_reopens_a_tierless_one(self) -> None:
+        """An older file has no tier on its heartbeats and is refused as a whole, so the host must start from a versioned one."""
+        script = (REPO_ROOT / "deploy" / "scripts" / "bootstrap-aggregator.sh").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'^DB_PATH="\$VITALS_STATE/rpcvitals-(v\d+)\.sqlite3"$', script, re.M), ["v3"])
+        with tempfile.TemporaryDirectory() as td:
+            old = pathlib.Path(td) / "rpcvitals.sqlite3"
+            with contextlib.closing(sqlite3.connect(old)) as conn:
+                conn.execute("CREATE TABLE probe_heartbeats (record_id TEXT PRIMARY KEY, ts_epoch REAL, region_id TEXT)")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "tier"):
+                store.connect(old)
+            store.connect(old.with_name("rpcvitals-v3.sqlite3")).close()
 
     def test_disk_critical_fails_closed_without_ok(self) -> None:
         import argparse, shutil

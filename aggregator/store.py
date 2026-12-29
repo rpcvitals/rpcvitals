@@ -61,10 +61,11 @@ RECORD_ERRORS = (ValueError, TypeError, OverflowError, RecursionError, sqlite3.I
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS probe_heartbeats (
   record_id TEXT PRIMARY KEY, ts_epoch REAL NOT NULL, ts_utc TEXT NOT NULL, env TEXT,
-  region_id TEXT NOT NULL, city TEXT, country TEXT, continent TEXT, cloud_provider TEXT, asn INTEGER,
+  region_id TEXT NOT NULL, city TEXT, country TEXT, continent TEXT,
+  tier TEXT NOT NULL CHECK (tier IN ('public','paid')), cloud_provider TEXT, asn INTEGER,
   ntp_offset_ms REAL, raw TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_hb_region_ts ON probe_heartbeats(region_id, ts_epoch);
+CREATE INDEX IF NOT EXISTS ix_hb_tier_region_ts ON probe_heartbeats(tier, region_id, ts_epoch);
 CREATE TABLE IF NOT EXISTS latency_samples (
   record_id TEXT PRIMARY KEY, ts_epoch REAL NOT NULL, ts_utc TEXT NOT NULL, env TEXT,
   region_id TEXT NOT NULL, city TEXT, continent TEXT, tier TEXT NOT NULL CHECK (tier IN ('public','paid')),
@@ -243,6 +244,7 @@ def ingest_record(conn: sqlite3.Connection, record: Any, *, now: float | None = 
     an identity copy and are skipped; any hint hit takes the full ``_redact_obj`` path. ``contains_secret`` always runs.
     With ``env`` set, a record without that exact ``env`` label is ``skipped:env_mismatch``. Inserted latency rows
     older than ``ROLLUP_REFRESH_DAYS`` add their UTC day to ``late_days`` (frozen rollups to recompute).
+    Every kind, heartbeats included, must name its tier: a probe is only ever online in the tier it reported for.
     Returns ``inserted`` | ``duplicate`` | ``conflict`` | ``skipped:<reason>``.
     """
     if not isinstance(record, dict):
@@ -270,7 +272,7 @@ def ingest_record(conn: sqlite3.Connection, record: Any, *, now: float | None = 
     if min_ts is not None and ts < min_ts:
         return "skipped:expired"
     tier = rec.get("tier")
-    if kind != "heartbeat" and tier not in TIERS:
+    if tier not in TIERS:
         return "skipped:invalid_tier"
     rid = _s(rec.get("record_id"))
     if not rid:
@@ -283,7 +285,7 @@ def ingest_record(conn: sqlite3.Connection, record: Any, *, now: float | None = 
     error = _s(rec.get("error"), MAX_TEXT_CHARS)
     if kind == "heartbeat":
         params: tuple[Any, ...] = common + (
-            _s(rec.get("country")), _s(rec.get("continent")), _s(rec.get("cloud_provider")), _i(rec.get("asn")),
+            _s(rec.get("country")), _s(rec.get("continent")), tier, _s(rec.get("cloud_provider")), _i(rec.get("asn")),
             _num(rec.get("ntp_offset_ms")), raw,
         )
     elif kind == "latency":

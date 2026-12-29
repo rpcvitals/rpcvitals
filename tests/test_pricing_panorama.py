@@ -11,6 +11,7 @@ import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "site"))
+sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import build_site  # noqa: E402
 import leaderboard  # noqa: E402
@@ -18,6 +19,7 @@ import pricing_model  # noqa: E402
 import render_html as rh  # noqa: E402
 import render_pricing_page  # noqa: E402
 import render_seo_pages as seo  # noqa: E402
+from quorum_fixtures import online_probes  # noqa: E402
 
 
 class TestPricingPanorama(unittest.TestCase):
@@ -25,6 +27,8 @@ class TestPricingPanorama(unittest.TestCase):
         self.cfg = leaderboard.load_config()
         self.workloads = leaderboard.load_workloads()
         baseline = leaderboard.load_json(REPO_ROOT / "data" / "baselines" / "2026-12-18-baseline-v1.json")
+        # Weight presets only exist while the global ranking is active.
+        baseline["probes_status"] = online_probes(self.cfg, baseline["timestamp_utc"])
         self.lb = leaderboard.compute_leaderboard(baseline, cfg=self.cfg, workloads=self.workloads)
         self.pricing = pricing_model.compute_pricing_catalog(self.lb, self.cfg, self.workloads)
 

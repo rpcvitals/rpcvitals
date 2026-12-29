@@ -15,6 +15,8 @@ import struct
 import zlib
 from typing import Any
 
+import site_config as sc
+
 W, H = 1200, 630
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 BG, CARD, BORDER = "#0b0f17", "#121826", "#22304a"
@@ -260,6 +262,16 @@ def render_home_og_png(site_cfg: dict, lb: dict) -> bytes:
     data = _d(lb)
     cv = _chrome(site_cfg, _stamp(data.get("snapshot_timestamp_utc")))
     cv.text(PAD, 132, "Global Web3 RPC Leaderboard", 5, TEXT)
+    if sc.ranking_paused(data):
+        g = data["global_ranking"]
+        cv.panel(PAD, 186, W - 2 * PAD, 340)
+        cv.text(W // 2, 250, "Global ranking paused", 6, TEXT, "center")
+        for j, line in enumerate((
+                "Insufficient probe coverage", f"{g.get('verified_regions')}/{g.get('required_regions')} regions verified",
+                f"{g.get('distinct_continents')}/{g.get('required_continents')} continents verified",
+                "Only per-region measurements are shown")):
+            cv.text(W // 2, 340 + j * 40, _clean(line, 60), 3, MUTED, "center")
+        return cv.to_png()
     cv.text(W - PAD, 146, "6-Dim Score / 100", 2, MUTED, "right")
     _rank_rows(cv, _ranked(data.get("providers") or data.get("rows"), 5), 186, 76)
     return cv.to_png()
@@ -272,7 +284,9 @@ def render_compare_og_png(site_cfg: dict, prov_a: dict, prov_b: dict) -> bytes:
     both = [k for k, _ in DIMS if sa[k] is not None and sb[k] is not None]
     wa = sum(1 for k in both if sa[k] > sb[k])  # type: ignore[operator]
     wb = sum(1 for k in both if sb[k] > sa[k])  # type: ignore[operator]
-    cv = _chrome(site_cfg, f"Leads: {wa} vs {wb} of {len(both)} dims" if both else "No overlapping dimensions")
+    paused = sc.PAUSED_RANK_STATUS in (pa.get("rank_status"), pb.get("rank_status"))
+    cv = _chrome(site_cfg, f"Leads: {wa} vs {wb} of {len(both)} dims" if both else
+                 "Global ranking paused" if paused else "No overlapping dimensions")
     for x0, p, color, default in ((PAD, pa, PRIMARY, "Provider A"), (W // 2 + 16, pb, SECONDARY, "Provider B")):
         cv.panel(x0, 124, W // 2 - PAD - 16, 166)
         cv.rect(x0 + 2, 126, W // 2 - PAD - 20, 6, color)
@@ -307,12 +321,15 @@ def render_provider_og_png(site_cfg: dict, row: dict) -> bytes:
     sw = cv.text(PAD + 28, 316, _f1(score), 10, TEXT)
     cv.text(PAD + 44 + sw, 362, "/ 100", 3, MUTED)
     lo, hi = _score(r.get("score_lo")), _score(r.get("score_hi"))
-    if lo is not None and hi is not None:
+    if r.get("rank_status") == sc.PAUSED_RANK_STATUS:
+        cv.text(PAD + 28, 404, "Global ranking paused", 2, MUTED)
+    elif lo is not None and hi is not None:
         cv.text(PAD + 28, 404, f"Score range {_f1(lo)} - {_f1(hi)}", 2, MUTED)
     cv.bar(PAD + 28, 434, 444, 14, None if score is None else score / 100.0, SECONDARY)
     req_p95 = _num(r.get("request_p95_ms"))  # request-level tail; without one the slowest hub is shown as just that
     tail = ("Request P95", req_p95) if req_p95 is not None else ("Worst hub", _num(r.get("worst_hub_ms")))
-    for j, (label, v) in enumerate((("Global P50", _p50(r)), tail, ("Best hub", _num(r.get("best_hub_ms"))))):
+    p50_label = "Region P50" if r.get("rank_status") == sc.PAUSED_RANK_STATUS else "Global P50"
+    for j, (label, v) in enumerate(((p50_label, _p50(r)), tail, ("Best hub", _num(r.get("best_hub_ms"))))):
         cv.text(PAD + 28, 468 + j * 28, f"{label:<11} {_f1(v)} ms", 2, MUTED if j else TEXT)
     cv.panel(596, 124, W - PAD - 596, 428)
     cv.text(624, 146, "6-Dim Breakdown", 3, TEXT)
@@ -320,13 +337,15 @@ def render_provider_og_png(site_cfg: dict, row: dict) -> bytes:
     return cv.to_png()
 
 
-def render_chain_og_png(site_cfg: dict, chain_label: str, rows: list[dict]) -> bytes:
+def render_chain_og_png(site_cfg: dict, chain_label: str, rows: list[dict], paused: bool = False) -> bytes:
+    """Measured providers of one chain, lowest P50 first; ``paused`` keeps the caller's order and shows no positions."""
     rs = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]
-    measured = sorted((r for r in rs if _p50(r) is not None), key=lambda r: (_p50(r), _name(r, "")))[:5]
+    measured = [r for r in rs if _p50(r) is not None]
+    measured = (measured if paused else sorted(measured, key=lambda r: (_p50(r), _name(r, ""))))[:5]
     stamp = next((_stamp(r.get("observed_at")) for r in measured if r.get("observed_at")), "")
     cv = _chrome(site_cfg, stamp)
     cv.text(PAD, 132, _clean(f"{_clean(chain_label, 24) or 'Multichain'} RPC Latency", 34), 5, TEXT)
-    cv.text(W - PAD, 146, f"{len(measured)} measured (P50 asc)", 2, MUTED, "right")
+    cv.text(W - PAD, 146, "Global ranking paused" if paused else f"{len(measured)} measured (P50 asc)", 2, MUTED, "right")
     if not measured:
         cv.panel(PAD, 186, W - 2 * PAD, 120)
         cv.text(W // 2, 232, "No measured chain latency in this snapshot", 3, MUTED, "center")
@@ -334,11 +353,12 @@ def render_chain_og_png(site_cfg: dict, chain_label: str, rows: list[dict]) -> b
     hi_ms = max(_p50(r) or 1.0 for r in measured)
     for i, r in enumerate(measured):
         y, ms = 186 + i * 76, _p50(r) or 0.0
+        first = i == 0 and not paused
         cv.panel(PAD, y, W - 2 * PAD, 66, 10)
         mid = y + 33
-        cv.text(PAD + 22, mid - 10, f"#{i + 1}", 3, SECONDARY if i == 0 else MUTED)
+        cv.text(PAD + 22, mid - 10, "-" if paused else f"#{i + 1}", 3, SECONDARY if first else MUTED)
         cv.text(PAD + 110, mid - 10, _clean(_name(r, "Unnamed provider"), 22), 3, TEXT)
-        cv.bar(520, mid - 8, 360, 16, min(1.0, ms / hi_ms) if hi_ms > 0 else 0.0, SECONDARY if i == 0 else PRIMARY)
+        cv.bar(520, mid - 8, 360, 16, min(1.0, ms / hi_ms) if hi_ms > 0 else 0.0, SECONDARY if first else PRIMARY)
         cv.text(W - PAD - 22, mid - 10, f"{_f1(ms)} ms", 3, TEXT, "right")
     return cv.to_png()
 

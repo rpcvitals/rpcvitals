@@ -215,7 +215,7 @@ class PipelineEndToEndTest(unittest.TestCase):
         for name in ("snapshot_public.json", "evidence_public.jsonl", "snapshot_paid.json", "evidence_paid.jsonl"):
             self.assertTrue((snaps / name).is_file(), name)
         self.assertTrue((self.state / "dist" / "index.html").is_file())
-        self.assertTrue((self.state / "rpcvitals.sqlite3").is_file())
+        self.assertTrue((self.state / "rpcvitals-v3.sqlite3").is_file())
         text = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in self.state.rglob("*.json*"))
         self.assertNotIn(FAKE_PAID_SECRET, text)
         self.assertNotIn("paid.invalid", text)
@@ -321,7 +321,7 @@ class PipelineStaticContractTest(unittest.TestCase):
         canonical = ('python3 "$VITALS_HOME/aggregator/run_aggregator.py" --db "$DB_PATH" --ingest-dir "$INGEST_DIR" \\\n'
                      '    --out-dir "$SNAPSHOT_DIR" --build-out "$DIST_DIR" --env rpcvitals-prod')
         self.assertIn(canonical, agg)
-        for decl in ('DB_PATH="$VITALS_STATE/rpcvitals.sqlite3"', 'INGEST_DIR="$VITALS_STATE/ingest"',
+        for decl in ('DB_PATH="$VITALS_STATE/rpcvitals-v3.sqlite3"', 'INGEST_DIR="$VITALS_STATE/ingest"',
                      'SNAPSHOT_DIR="$VITALS_STATE/snapshots"', 'DIST_DIR="$VITALS_STATE/dist"',
                      'VITALS_STATE="${RPCVITALS_STATE:-/var/lib/rpcvitals}"'):
             self.assertIn(decl, agg)
