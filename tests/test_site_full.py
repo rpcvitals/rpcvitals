@@ -361,8 +361,12 @@ class TestRenderAi(unittest.TestCase):
         cache = "Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=300"
         body = "\n".join(line for line in hdr.splitlines() if not line.startswith("#"))
         blocks = {b.strip("\n").split("\n", 1)[0]: b.strip("\n") for b in body.split("\n\n") if b.strip()}
-        for path in ("/api/*", "/", "/index.html", "/status/", "/compare/*", "/methodology/*", "/real-workload/*"):
+        for path in ("/", "/index.html", "/status/", "/compare/*", "/methodology/*", "/real-workload/*"):
             self.assertIn(cache, blocks[path], path)
+        self.assertEqual(blocks["/api/*"].split("\n"), [
+            "/api/*", "  Cache-Control: public, max-age=0, must-revalidate", "  Cloudflare-CDN-Cache-Control: no-store",
+            "  Access-Control-Allow-Origin: *"])
+        self.assertNotIn("Cache-Control", blocks["/api/v1/evidence/*"])  # inherits /api/*; Pages joins duplicates
         self.assertIn("max-age=86400", blocks["/og/*"])
         self.assertNotIn("Cache-Control", blocks["/*"].split("\n", 1)[1])
 

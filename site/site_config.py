@@ -205,6 +205,15 @@ def reproduce_text(site: dict[str, Any]) -> str:
     )
 
 
+def concept_doi(cfg: dict[str, Any]) -> str:
+    """SSOT for every DOI on dynamic pages and APIs: the Zenodo concept DOI, else the version DOI, else empty.
+
+    Rolling snapshots are identified by concept DOI + ``asOf``; a version DOI names one frozen archive only.
+    """
+    dois = (str(cfg.get(k) or "").strip() for k in ("zenodo_concept_doi", "zenodo_doi"))
+    return next((doi for doi in dois if doi), "")
+
+
 # ------------------------------------------------------------------ pure formatting & routing helpers
 def num(v: Any) -> float | None:
     """Finite float or ``None`` (bools, NaN and +/-Infinity are rejected)."""

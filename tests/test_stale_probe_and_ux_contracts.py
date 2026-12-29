@@ -104,6 +104,10 @@ class TestIssue23And24Fixes(unittest.TestCase):
         hdr = ai.render_cf_headers()
         self.assertIn("stale-while-revalidate=300", hdr)
         self.assertNotIn("stale-while-revalidate=3600", hdr)
+        api = hdr.split("\n/api/*\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("Cache-Control: public, max-age=0, must-revalidate", api)
+        self.assertIn("Cloudflare-CDN-Cache-Control: no-store", api)
+        self.assertNotRegex(api, r"stale-while-revalidate|s-maxage")
         self.assertIn(ai.csp_hash(assets.SITE_JS), hdr)
         self.assertIn("eachOpenPop(function (other)", assets.SITE_JS)
         self.assertIn("if (other !== t)", assets.SITE_JS)

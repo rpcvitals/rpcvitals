@@ -17,8 +17,9 @@ from typing import Any
 try:
     import render_ai as ai
     import page_shell as rh
+    import site_config as sc
 except ImportError:  # package-style import
-    from . import page_shell as rh, render_ai as ai  # type: ignore[no-redef]
+    from . import page_shell as rh, render_ai as ai, site_config as sc  # type: ignore[no-redef]
 
 import scoring  # noqa: E402  (collector/ is put on sys.path by render_ai)
 
@@ -144,7 +145,7 @@ def _snap_text(lb: dict[str, Any]) -> str:
     return rh.fmt_ts(lb.get("snapshot_timestamp_utc")) or "latest"
 def _org_same_as(cfg: dict[str, Any]) -> list[str]:
     org = str(cfg.get("public_org") or "").strip()
-    cdoi = str(cfg.get("zenodo_concept_doi") or cfg.get("zenodo_doi") or "").strip()
+    cdoi = sc.concept_doi(cfg)
     urls = [f"https://github.com/{org}" if org else "", str(cfg.get("public_repo_url") or "").strip(),
             str(cfg.get("npm_package_url") or "").strip(), str(cfg.get("pypi_package_url") or "").strip(),
             str(cfg.get("hf_dataset_url") or "").strip(), f"https://doi.org/{cdoi}" if cdoi else ""]
@@ -156,7 +157,7 @@ def _dataset(lb: dict[str, Any], name: str, desc: str, path: str, extra_dist: tu
     o = cfg["site_origin"]
     dist = [("application/json", "/api/v1/leaderboard.json"), ("text/markdown", "/api/v1/leaderboard.md"),
             ("text/plain", "/llms.txt"), *extra_dist]
-    doi = str(cfg.get("zenodo_doi") or "").strip()
+    doi = sc.concept_doi(cfg)
     hf_url = str(cfg.get("hf_dataset_url") or "").strip()
     same_as = [u for u in (f"https://doi.org/{doi}" if doi else "", hf_url) if u]
     ds: dict[str, Any] = {
@@ -605,7 +606,7 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
              f"curl -sS -H 'Content-Type: application/json' -d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}}' {o}/mcp"),
         _ul([f"<a href='{rh.esc(u)}'>{rh.esc(u)}</a> &mdash; {rh.esc(d)}" for u, d in ai.MACHINE_ENDPOINTS if "{" not in u][:10]),
         _p(rh.esc(ai.reproduce_text(cfg))))
-    doi = str(cfg.get("zenodo_doi") or "").strip()
+    doi = sc.concept_doi(cfg)
     hf_url = str(cfg.get("hf_dataset_url") or "").strip()
     cite_items = [
         f"Data License: <strong>{rh.esc(cfg.get('data_license') or 'CC-BY-4.0')}</strong> (code under repository LICENSE; "

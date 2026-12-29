@@ -10,7 +10,10 @@ and a fixed description only -- matched text is never echoed, so a leaked secret
 from __future__ import annotations
 
 import argparse
+import ast
 import bisect
+import importlib.machinery
+import importlib.util
 import itertools
 import json
 import os
@@ -18,7 +21,8 @@ import pathlib
 import re
 import sys
 from dataclasses import asdict, dataclass
-from typing import Iterable
+from types import ModuleType
+from typing import Any, Iterable
 
 RULE_DEF_FILES = {
     "docs/neutrality-policy.md",
@@ -124,6 +128,28 @@ _FOLD_TABLE = str.maketrans(_FOLD_EXTRA)
 _PRUNE_DIRS = frozenset({".git", "__pycache__", ".venv", ".terraform", "node_modules", ".wrangler"})
 # Static status page: directory route (status/index.html) and/or the legacy flat file when still emitted.
 STATUS_PAGES = ("status/index.html", "status.html")
+
+# NR-05 probe-region contract. "AS" is the ISO continent code the config SSOT, probes and aggregator use for Asia.
+NR05_CONTINENTS = frozenset({"EU", "NA", "APAC", "AS", "OC", "SA"})
+NR05_REGION_FIELDS = ("id", "city", "continent", "cloud_hint")
+NR05_REGION_ID = re.compile(r"[a-z]{2,4}-[a-z0-9]{2,6}")  # always applied with fullmatch
+NR05_TIER_ISOLATION = "strict_public_paid_separation"
+NR05_TIER_FIELDS = ("isolation", "public", "paid")
+
+# NR-07 truth table: (case, raw body, exact ``parse_and_validate_jsonrpc`` return value).
+NR07_TRUTH_TABLE: tuple[tuple[str, str, tuple[bool, Any, str | None]], ...] = (
+    ("valid result", '{"jsonrpc":"2.0","id":1,"result":"0x10"}', (True, "0x10", None)),
+    ("JSON-RPC error beside a result", '{"jsonrpc":"2.0","id":1,"result":"0x10","error":{"code":-32005,"message":"limit"}}',
+     (False, None, "jsonrpc_error:-32005")),
+    ("null result", '{"jsonrpc":"2.0","id":1,"result":null}', (False, None, "null_result")),
+    ("missing result", '{"jsonrpc":"2.0","id":1}', (False, None, "missing_result")),
+    ("non-object JSON", '["0x10"]', (False, None, "non_object_json")),
+    ("malformed JSON", '{"jsonrpc":"2.0","id":1,"result":', (False, None, "invalid_json")),
+    ("NaN constant", '{"jsonrpc":"2.0","id":1,"result":NaN}', (False, None, "invalid_json")),
+    ("empty body", "", (False, None, "empty_body")),
+)
+# HTTP codes that ``_bench_sample_error`` must reject for a POST even when the body is a valid JSON-RPC result.
+NR07_BAD_HTTP_CODES = ("000", "204", "206", "301", "403", "429", "500", "503")
 
 
 @dataclass
@@ -236,6 +262,60 @@ def _scan_path(path: pathlib.Path, rel_path: str, *, is_dist: bool, violations: 
                     private_patterns=private_patterns, private_only_files=private_only_files)
 
 
+def _squash(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def _check_probe_regions(data: dict[str, Any], rel: str, violations: list[Violation]) -> None:
+    """NR-05: >=8 distinct third-party cities incl. Seoul, a real forbidden list and an explicit tier policy."""
+    def add(detail: str) -> None:
+        violations.append(Violation("NR-05", rel, 0, detail))
+
+    raw = data.get("probe_regions")
+    entries = raw if isinstance(raw, list) else []
+    regions = [r for r in entries if isinstance(r, dict)]
+    if len(regions) != len(entries):
+        add("probe_regions entries must be JSON objects")
+    texts: list[dict[str, str]] = []  # non-str or blank values are reported once here, then read as ""
+    for i, region in enumerate(regions):
+        texts.append({})
+        for field in NR05_REGION_FIELDS:
+            value = region.get(field)
+            valid = isinstance(value, str) and bool(value.strip())
+            texts[i][field] = value if valid else ""
+            if not valid:
+                add(f"probe_regions[{i}] {field} must be non-empty str (got {type(value).__name__})")
+    for field in ("id", "city"):
+        values = [t[field].strip().casefold() for t in texts if t[field]]
+        if len(set(values)) != len(values):
+            add(f"probe_regions {field} must be unique")
+    cities = {t["city"].strip() for t in texts} - {""}
+    distinct = len({c.casefold() for c in cities})
+    if distinct < 8 or "Seoul" not in cities:
+        add(f"probe_regions must cover >=8 distinct cities including Seoul (got {distinct})")
+
+    forbidden = data.get("forbidden_clouds")
+    if not isinstance(forbidden, list) or not forbidden or not all(isinstance(x, str) and _squash(x) for x in forbidden):
+        add("forbidden_clouds must be a non-empty list of names")
+        forbidden = []
+    providers = [p for p in data.get("providers") or [] if isinstance(p, dict)]
+    banned = {_squash(x) for x in forbidden} | {_squash(p.get(k)) for p in providers for k in ("name", "slug")}
+    banned.discard("")
+    for i, text in enumerate(texts):
+        if text["id"] and not NR05_REGION_ID.fullmatch(text["id"]):
+            add(f"probe_regions[{i}] id must match ^{NR05_REGION_ID.pattern}$")
+        if text["continent"] and text["continent"] not in NR05_CONTINENTS:
+            add(f"probe_regions[{i}] continent must be one of {', '.join(sorted(NR05_CONTINENTS))}")
+        hint = _squash(text["cloud_hint"])
+        if text["cloud_hint"] and (not hint or "self" in hint or any(name in hint for name in banned)):
+            add(f"probe_regions[{i}] cloud_hint must name a third-party cloud, never a forbidden or benchmarked one")
+
+    policy = data.get("tier_policy")
+    if (not isinstance(policy, dict) or policy.get("isolation") != NR05_TIER_ISOLATION
+            or not all(isinstance(policy.get(k), str) and policy[k].strip() for k in NR05_TIER_FIELDS)):
+        add(f"tier_policy must be an object declaring {'/'.join(NR05_TIER_FIELDS)} with isolation={NR05_TIER_ISOLATION}")
+
+
 def _check_provider_configs(root: pathlib.Path, violations: list[Violation]) -> None:
     cfg_dir = root / "config"
     if not cfg_dir.is_dir():
@@ -254,23 +334,10 @@ def _check_provider_configs(root: pathlib.Path, violations: list[Violation]) -> 
         except Exception as exc:
             violations.append(Violation("NR-05", rel, 0, f"Invalid JSON ({type(exc).__name__})"))
             continue
-
-        regions = data.get("probe_regions") or []
-        cities = {str(r.get("city") or "") for r in regions if isinstance(r, dict)}
-        if len(regions) < 8 or "Seoul" not in cities:
-            violations.append(
-                Violation("NR-05", rel, 0, f"probe_regions must cover >=8 cities including Seoul (got {len(regions)})")
-            )
-        forbidden = [str(x).lower() for x in (data.get("forbidden_clouds") or []) if str(x).strip()]
-        for r in regions:
-            hint = str((r or {}).get("cloud_hint") or "").lower()
-            if not hint or "self" in hint or any(f in hint for f in forbidden):
-                violations.append(
-                    Violation("NR-05", rel, 0, f"Invalid probe cloud_hint for {r.get('city')}")
-                )
-
-        if not data.get("tier_policy"):
-            violations.append(Violation("NR-05", rel, 0, "Missing explicit tier_policy in provider config"))
+        if not isinstance(data, dict):
+            violations.append(Violation("NR-05", rel, 0, "Provider config must be a JSON object"))
+            continue
+        _check_probe_regions(data, rel, violations)
 
         for p in data.get("providers") or []:
             urls = [p.get(k) for k in ("public_eth_url", "public_base_url", "ws_eth_url")]
@@ -283,20 +350,88 @@ def _check_provider_configs(root: pathlib.Path, violations: list[Violation]) -> 
                         )
 
 
+class _SourceOnlyLoader(importlib.machinery.SourceFileLoader):
+    """Always compile the audited source: a stale or forged ``__pycache__`` is never read and none is written."""
+
+    def get_code(self, fullname: str) -> Any:
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+def _load_isolated(path: pathlib.Path) -> ModuleType:
+    """Execute ``path`` under a private name; ``sys.modules`` and ``sys.path`` are left as they were."""
+    name = "_rpcvitals_nr07_probe_lib"
+    spec = importlib.util.spec_from_file_location(name, path, loader=_SourceOnlyLoader(name, str(path)))
+    if spec is None or spec.loader is None:
+        raise ImportError("module spec unavailable")
+    module, saved_path = importlib.util.module_from_spec(spec), list(sys.path)
+    sys.modules[name] = module  # dataclasses resolve their defining module while the body executes
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(name, None)
+        sys.path[:] = saved_path
+    return module
+
+
+def _verdict(module: ModuleType, func: str, *args: Any) -> Any:
+    """Return value of ``module.func(*args)``; a missing, crashing or exiting validator yields ``NotImplemented``."""
+    try:
+        return getattr(module, func)(*args)
+    except (Exception, SystemExit):
+        return NotImplemented
+
+
+def _failed_truth_cases(module: ModuleType) -> list[str]:
+    """Truth-table cases that the two JSON-RPC validators or the leaderboard's ``_bench_sample_error`` get wrong."""
+    failed: list[str] = []
+    bench = [(case, "200", raw, ok) for case, raw, (ok, _, _) in NR07_TRUTH_TABLE]
+    bench += [(f"HTTP {code} with a valid result", code, NR07_TRUTH_TABLE[0][1], False) for code in NR07_BAD_HTTP_CODES]
+    for case, code, raw, ok in bench:
+        got = _verdict(module, "_bench_sample_error", "POST", code, raw.encode("utf-8"))
+        if not (got is None if ok else isinstance(got, str) and got):
+            failed.append(f"_bench_sample_error: {case}")
+    for case, raw, (ok, result, err) in NR07_TRUTH_TABLE:
+        for func, want in (("parse_and_validate_jsonrpc", (ok, result, err)), ("validate_jsonrpc_payload", (ok, err))):
+            got = _verdict(module, func, raw)
+            if got != want or type(got[0]) is not bool:
+                failed.append(f"{func}: {case}")
+    return failed
+
+
+def _calls_function(source: str, name: str) -> bool:
+    """True when parsed code (never a comment, string or bare definition) calls ``name``."""
+    return any(isinstance(node, ast.Call) and name in (getattr(node.func, "attr", None), getattr(node.func, "id", None))
+               for node in ast.walk(ast.parse(source)))
+
+
 def _check_collector_contract(root: pathlib.Path, violations: list[Violation]) -> None:
-    probe_lib = root / "collector" / "probe_lib.py"
+    def add(rel: str, detail: str) -> None:
+        violations.append(Violation("NR-07", rel, 0, detail))
+
+    lib_rel, daemon_rel = "collector/probe_lib.py", "collector/probe_daemon.py"
+    probe_lib, daemon = root / lib_rel, root / daemon_rel
     if not probe_lib.is_file():
-        violations.append(Violation("NR-07", "collector/probe_lib.py", 0, "Missing collector/probe_lib.py"))
+        add(lib_rel, f"Missing {lib_rel}")
+    else:
+        if "GLOBAL_COMPETITORS" in probe_lib.read_text(encoding="utf-8", errors="replace"):
+            add(lib_rel, "Hardcoded OPTIONS GLOBAL_COMPETITORS is forbidden")
+        try:
+            module = _load_isolated(probe_lib)
+        except (Exception, SystemExit) as exc:
+            add(lib_rel, f"JSON-RPC validator cannot be loaded ({type(exc).__name__})")
+        else:
+            for case in _failed_truth_cases(module):
+                add(lib_rel, f"JSON-RPC validator fails truth table ({case})")
+    if not daemon.is_file():
+        add(daemon_rel, f"Missing {daemon_rel}")
         return
-    txt = probe_lib.read_text(encoding="utf-8", errors="replace")
-    if "def validate_jsonrpc_payload" not in txt:
-        violations.append(
-            Violation("NR-07", "collector/probe_lib.py", 0, "Missing validate_jsonrpc_payload JSON-RPC error check")
-        )
-    if "GLOBAL_COMPETITORS" in txt:
-        violations.append(
-            Violation("NR-07", "collector/probe_lib.py", 0, "Hardcoded OPTIONS GLOBAL_COMPETITORS is forbidden")
-        )
+    try:
+        called = _calls_function(daemon.read_text(encoding="utf-8", errors="replace"), "parse_and_validate_jsonrpc")
+    except (SyntaxError, ValueError):
+        called = False
+    if not called:
+        add(daemon_rel, "Probe daemon never calls parse_and_validate_jsonrpc in executable code")
 
 
 def _check_policy_and_dist_disclosure(

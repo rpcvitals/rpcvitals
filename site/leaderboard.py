@@ -421,6 +421,8 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
                         generated_at_utc: str | None = None) -> dict[str, Any]:
     cfg = cfg if cfg is not None else load_config()
     site = site if site is not None else load_site_config()
+    if str(site.get("zenodo_concept_doi") or "").strip():  # a rolling snapshot never publishes a frozen version DOI
+        site = {k: v for k, v in site.items() if k != "zenodo_doi"}
     workloads = workloads if workloads is not None else load_workloads()
     tier = str(doc.get("tier") or "public")
     public = tier == "public"
@@ -562,13 +564,14 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
 def evidence_sample_lines(lb: dict[str, Any]) -> list[dict[str, Any]]:
     """Redacted, URL-free per-hub samples reconstructed from the snapshot (used when no raw evidence is supplied)."""
     ts, tier = lb.get("snapshot_timestamp_utc"), lb.get("tier", "public")
-    lines = [{"kind": "latency", "ts_utc": ts, "tier": tier, "region": city, "provider": r["provider"],
+    lines = [{"schema_version": 1, "kind": "latency", "ts_utc": ts, "tier": tier, "region": city, "provider": r["provider"],
               "method": "eth_blockNumber", "metric": "post_p50_ms", "value": v, "redacted": True,
               "source": "snapshot_reconstruction"}
              for r in lb.get("providers") or [] for city, v in (r.get("hubs_ms") or {}).items() if _num(v) is not None]
     for s in (lb.get("freshness_race_eu") or {}).get("eth_mainnet_samples") or []:
         for prov, d in (s.get("deltas_ms") or {}).items():
-            lines.append({"kind": "freshness", "ts_utc": ts, "tier": tier, "region": s.get("region_id") or "eu_vantage",
+            lines.append({"schema_version": 1, "kind": "freshness", "ts_utc": ts, "tier": tier,
+                          "region": s.get("region_id") or "eu_vantage",
                           "provider": prov,
                           "block": s.get("block"), "metric": "head_delta_ms", "value": d, "redacted": True,
                           "source": "snapshot_reconstruction"})

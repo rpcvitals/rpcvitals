@@ -396,7 +396,7 @@ def render_llms_txt(lb: dict[str, Any], pages: list[str] | None = None, paid: bo
         f"{int(scoring.MIN_RANK_COVERAGE * 100)}% coverage are provisional (unranked)",
         "- Content Negotiation: send `Accept: text/markdown` (or `?format=md`) on `/`, `/pricing/`, `/real-workload/`, `/benchmarks/{slug}/`, or `/compare/{a}-vs-{b}/` for direct GFM Markdown.",
         "- Citation API: fetch `/api/citable.json` or `/api/stat/{slug}.json` for pre-formatted headlines, quotes and CC-BY-4.0 citations.",
-        *([f"- Academic DOI: `https://doi.org/{site['zenodo_doi']}`"] if str(site.get("zenodo_doi") or "").strip() else []),
+        *([f"- Academic DOI: `https://doi.org/{doi}`"] if (doi := sc.concept_doi(site)) else []),
         *([f"- Open Parquet Dataset: {site['hf_dataset_url']}"] if str(site.get("hf_dataset_url") or "").strip() else []),
     ]
     import render_agent as ag
@@ -505,6 +505,8 @@ def content_security_policy() -> str:
 def render_cf_headers() -> str:
     cache = "  Cache-Control: public, max-age=60, s-maxage=300, stale-while-revalidate=300"
     asset_cache = "  Cache-Control: public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800"
+    # The 6 core APIs must flip atomically with a deploy: browsers revalidate and no CDN tier may keep a stale batch.
+    api_cache = ("  Cache-Control: public, max-age=0, must-revalidate", "  Cloudflare-CDN-Cache-Control: no-store")
     discovery_link = ('  Link: </llms.txt>; rel="describedby"; type="text/markdown", '
                       '</api/v1/leaderboard.json>; rel="alternate"; type="application/json", '
                       '</.well-known/mcp.json>; rel="service-desc"; type="application/json"')
@@ -527,7 +529,7 @@ def render_cf_headers() -> str:
         lines += [path, cache, "  Access-Control-Allow-Origin: *", ""]
     for path in ("/og/*", "/favicon.svg"):
         lines += [path, asset_cache, ""]
-    lines += ["/api/*", cache, "  Access-Control-Allow-Origin: *", "",
+    lines += ["/api/*", *api_cache, "  Access-Control-Allow-Origin: *", "",
               "/api/v1/evidence/*", "  Content-Type: application/x-ndjson; charset=utf-8", ""]
     return "\n".join(lines)
 
@@ -544,7 +546,7 @@ def render_cf_redirects() -> str:
 
 
 def footer_doi_html(cfg: dict[str, Any]) -> str:
-    doi = str(cfg.get("zenodo_doi") or "").strip()
+    doi = sc.concept_doi(cfg)
     return f' &middot; DOI: <a href="https://doi.org/{html.escape(doi)}" rel="noopener">{html.escape(doi)}</a>' if doi else ""
 
 

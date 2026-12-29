@@ -23,9 +23,11 @@ import leaderboard
 import pricing_model
 import render_ai
 import render_citable
+import site_config
 
 BASELINE = ROOT / "data" / "baselines" / "2026-12-18-baseline-v1.json"
 CONFIG = ROOT / "config" / "providers.example.json"
+CONCEPT_DOI, VERSION_DOI = "10.5281/zenodo.25637282", "10.5281/zenodo.25637283"
 
 
 class GeoCitableBenchmarksTest(unittest.TestCase):
@@ -47,10 +49,9 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
         doc = json.loads(citable_path.read_text(encoding="utf-8"))
         self.assertEqual(doc["kind"], "citable")
         self.assertEqual(doc["license"], "CC-BY-4.0")
-        expected_doi = str(self.lb["site"].get("zenodo_doi") or "").strip() or None
-        expected_doi_url = f"https://doi.org/{expected_doi}" if expected_doi else None
-        self.assertEqual(doc["doi"], expected_doi)
-        self.assertEqual(doc["doi_url"], expected_doi_url)
+        self.assertEqual(doc["doi"], CONCEPT_DOI)
+        self.assertEqual(doc["doi_url"], f"https://doi.org/{CONCEPT_DOI}")
+        self.assertEqual(doc["asOf"], self.lb["snapshot_timestamp_utc"])
         self.assertEqual(doc["count"], 8)
         expected_slugs = {
             "rpc-standard-mix-cost", "rpc-getlogs-cost", "rpc-defi-bot-monthly-tco",
@@ -65,20 +66,41 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
             self.assertEqual(st["slug"], slug)
             self.assertTrue(st["headline"])
             self.assertTrue(st["quote"])
-            self.assertEqual(st["cite"]["doi"], expected_doi)
+            self.assertEqual(st["cite"]["doi"], CONCEPT_DOI)
+            self.assertEqual(st["cite"]["asOf"], self.lb["snapshot_timestamp_utc"])
+            self.assertIn(f"Snapshot {st['asOf']}. DOI: https://doi.org/{CONCEPT_DOI}.", st["cite"]["text"])
             self.assertEqual(st["cite"]["license"], "CC-BY-4.0")
+
+    def test_concept_doi_is_the_only_doi_in_the_whole_dist(self) -> None:
+        site = json.loads((ROOT / "config" / "site.json").read_text(encoding="utf-8"))
+        self.assertEqual((site["zenodo_concept_doi"], site["zenodo_doi"]), (CONCEPT_DOI, VERSION_DOI))
+        files = [p for p in self.out.rglob("*") if p.is_file()]
+        self.assertGreater(len(files), 100)
+        leaks = [p.relative_to(self.out).as_posix() for p in files if VERSION_DOI.encode() in p.read_bytes()]
+        self.assertEqual(leaks, [])
+        for rel in ("index.html", "methodology/index.html", "compare/drpc-vs-publicnode/index.html", "llms.txt",
+                    "llms-full.txt", "api/citable.json", "api/v1/citable.json", "api/v1/leaderboard.json"):
+            self.assertIn(CONCEPT_DOI, (self.out / rel).read_text(encoding="utf-8"), rel)
+        home = (self.out / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(home, rf'"identifier": ?"https://doi\.org/{CONCEPT_DOI}"')
+
+    def test_concept_doi_prefers_concept_and_falls_back_to_version(self) -> None:
+        self.assertEqual(site_config.concept_doi({"zenodo_concept_doi": f" {CONCEPT_DOI} ", "zenodo_doi": VERSION_DOI}), CONCEPT_DOI)
+        for blank in ({}, {"zenodo_concept_doi": None}, {"zenodo_concept_doi": "  "}):
+            self.assertEqual(site_config.concept_doi({**blank, "zenodo_doi": VERSION_DOI}), VERSION_DOI)
+            self.assertEqual(site_config.concept_doi(blank), "")
 
     def test_optional_doi_lights_up_when_configured(self) -> None:
         cfg = leaderboard.load_config(CONFIG)
         wl = leaderboard.load_workloads(CONFIG)
         pdoc = pricing_model.compute_pricing_catalog(self.lb, cfg=cfg, workloads=wl)
-        lb_with_doi = {**self.lb, "site": {**self.lb["site"], "zenodo_doi": "10.5281/zenodo.9999999"}}
+        lb_with_doi = {**self.lb, "site": {**self.lb["site"], "zenodo_concept_doi": "10.5281/zenodo.9999999"}}
         citable_doc, stats = render_citable.build_citable_bundle(lb_with_doi, pricing_doc=pdoc)
         self.assertEqual(citable_doc["doi"], "10.5281/zenodo.9999999")
         self.assertEqual(citable_doc["doi_url"], "https://doi.org/10.5281/zenodo.9999999")
         self.assertIn("https://doi.org/10.5281/zenodo.9999999", stats["rpc-standard-mix-cost"]["cite"]["text"])
         self.assertIn("10.5281/zenodo.9999999", render_ai.footer_doi_html(lb_with_doi["site"]))
-        self.assertEqual(render_ai.footer_doi_html({**self.lb["site"], "zenodo_doi": ""}), "")
+        self.assertEqual(render_ai.footer_doi_html({**self.lb["site"], "zenodo_concept_doi": ""}), "")
 
     def test_benchmarks_pages_md_og_sitemap_and_headers(self) -> None:
         sitemap = (self.out / "sitemap.xml").read_text(encoding="utf-8")

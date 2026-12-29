@@ -32,6 +32,7 @@ def _clone_minimal_clean_repo(dst: pathlib.Path) -> pathlib.Path:
         "docs/architecture.md",
         "config/providers.example.json",
         "collector/probe_lib.py",
+        "collector/probe_daemon.py",
         "site/build_site.py",
     ):
         src = REPO_ROOT / rel
@@ -158,6 +159,170 @@ class TestNeutralityGuard(unittest.TestCase):
             (root / "collector" / "probe_lib.py").write_text("GLOBAL_COMPETITORS = []\n", encoding="utf-8")
             rules = {v.rule_id for v in guard.run_audit(root)}
             self.assertIn("NR-07", rules)
+
+
+class TestProbeRegionAndValidatorBehaviour(unittest.TestCase):
+    """NR-05 / NR-07 must judge real content and real behaviour, never counts or matching strings."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = _clone_minimal_clean_repo(pathlib.Path(tmp.name))
+        self.lib_src = (self.root / "collector" / "probe_lib.py").read_text(encoding="utf-8")
+        self.daemon_src = (self.root / "collector" / "probe_daemon.py").read_text(encoding="utf-8")
+        self.assertEqual(guard.run_audit(self.root), [])
+
+    def _nr05(self, mutate) -> list[str]:
+        cfg = json.loads((REPO_ROOT / "config" / "providers.example.json").read_text(encoding="utf-8"))
+        mutate(cfg)
+        out: list[guard.Violation] = []
+        guard._check_probe_regions(cfg, "config/providers.example.json", out)
+        self.assertLessEqual({v.rule_id for v in out}, {"NR-05"})
+        return [v.detail for v in out]
+
+    def _nr07(self, lib: str | None = None, daemon: str | None = None) -> list[str]:
+        _write(self.root, "collector/probe_lib.py", self.lib_src if lib is None else lib)
+        _write(self.root, "collector/probe_daemon.py", self.daemon_src if daemon is None else daemon)
+        out: list[guard.Violation] = []
+        guard._check_collector_contract(self.root, out)
+        self.assertLessEqual({v.rule_id for v in out}, {"NR-07"})
+        return [v.detail for v in out]
+
+    def test_nr05_eight_copies_of_seoul_are_rejected_end_to_end(self) -> None:
+        cfg_path = self.root / "config" / "providers.example.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        seoul = next(r for r in cfg["probe_regions"] if r["city"] == "Seoul")
+        cfg["probe_regions"] = [dict(seoul) for _ in range(8)]
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        details = " | ".join(v.detail for v in guard.run_audit(self.root) if v.rule_id == "NR-05")
+        for needle in ("id must be unique", "city must be unique", "(got 1)"):
+            self.assertIn(needle, details)
+
+    def test_nr05_region_cloud_and_tier_fields(self) -> None:
+        def region(**kw):
+            return lambda cfg: cfg["probe_regions"][0].update(kw)
+
+        def top(**kw):
+            return lambda cfg: cfg.update(kw)
+
+        self.assertEqual(self._nr05(lambda cfg: None), [])
+        policy = {"isolation": "strict_public_paid_separation", "public": "p", "paid": "k"}
+        cases = [
+            (region(id=""), "id must be non-empty"), (region(id="ap-sel"), "id must be unique"),
+            (region(city=" "), "city must be non-empty"), (region(city="seoul"), "city must be unique"),
+            (region(continent="XX"), "continent"), (region(continent=None), "continent"), (region(continent=["EU"]), "continent"),
+            (region(cloud_hint=""), "cloud_hint"), (region(cloud_hint="Provider Colocated DC"), "cloud_hint"),
+            (region(cloud_hint="BlockVectra-dc1"), "cloud_hint"), (region(cloud_hint="quick_node metal"), "cloud_hint"),
+            (lambda cfg: cfg["probe_regions"].pop(0), "(got 7)"), (lambda cfg: cfg["probe_regions"].append("x"), "JSON objects"),
+            (top(probe_regions=None), "(got 0)"), (top(forbidden_clouds=[]), "forbidden_clouds"),
+            (top(forbidden_clouds="provider-colocated"), "forbidden_clouds"), (top(forbidden_clouds=["", "x"]), "forbidden_clouds"),
+            (top(tier_policy="strict_public_paid_separation"), "tier_policy"), (top(tier_policy={}), "tier_policy"),
+            (top(tier_policy={"note": "x"}), "tier_policy"), (top(tier_policy={**policy, "paid": " "}), "tier_policy"),
+            (top(tier_policy={**policy, "isolation": "none"}), "tier_policy"),
+        ]
+        for i, (mutate, needle) in enumerate(cases):
+            with self.subTest(case=i, needle=needle):
+                details = self._nr05(mutate)
+                self.assertTrue(any(needle in d for d in details), details)
+
+    def test_nr05_region_fields_must_be_real_strings(self) -> None:
+        bad = (["Frankfurt"], 123, 1.5, True, False, None, {"v": "x"}, "", " ")
+        for field in ("id", "city", "continent", "cloud_hint"):
+            for value in bad:
+                with self.subTest(field=field, value=value):
+                    details = self._nr05(lambda cfg, f=field, v=value: cfg["probe_regions"][0].update({f: v}))
+                    self.assertIn(f"probe_regions[0] {field} must be non-empty str (got {type(value).__name__})", details)
+            with self.subTest(field=field, value="absent"):
+                details = self._nr05(lambda cfg, f=field: cfg["probe_regions"][0].pop(f))
+                self.assertIn(f"probe_regions[0] {field} must be non-empty str (got NoneType)", details)
+
+    def test_nr05_region_id_format_is_strict(self) -> None:
+        want = "probe_regions[0] id must match ^[a-z]{2,4}-[a-z0-9]{2,6}$"
+        for value in ("EU-FRA", "eu-FRA", "eu_fra", "eufra", "e-fra", "europ-fra", "eu-f", "eu-frankfu", "eu-fra-1",
+                      "eu-fra\n", " eu-fra", "\u0435u-fra"):
+            with self.subTest(value=value):
+                self.assertEqual(self._nr05(lambda cfg, v=value: cfg["probe_regions"][0].update(id=v)), [want])
+        for value in ("eu-fr", "ap-sg1", "apac-tokyo1"):
+            with self.subTest(value=value):
+                self.assertEqual(self._nr05(lambda cfg, v=value: cfg["probe_regions"][0].update(id=v)), [])
+        cfg_path = self.root / "config" / "providers.example.json"
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        cfg["probe_regions"][0].update(id="EU-FRA", cloud_hint=True)
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        self.assertEqual([(v.rule_id, v.detail) for v in guard.run_audit(self.root)], [
+            ("NR-05", "probe_regions[0] cloud_hint must be non-empty str (got bool)"), ("NR-05", want)])
+
+    def test_nr07_always_true_or_missing_validators_fail_the_truth_table(self) -> None:
+        self.assertEqual(len(guard.NR07_TRUTH_TABLE), 8)
+        self.assertEqual(self._nr07(), [])
+        always_true = ('\n\ndef parse_and_validate_jsonrpc(raw_body):\n    return True, "0x10", None\n'
+                       '\n\ndef validate_jsonrpc_payload(raw_body):\n    return True, None\n')
+        details = self._nr07(lib=self.lib_src + always_true)
+        # 7 invalid bodies x 3 functions: ``_bench_sample_error`` delegates its body check to the wrapper.
+        self.assertEqual(len([d for d in details if "truth table" in d]), 21, details)
+        only_wrapper = self._nr07(lib=self.lib_src + always_true.split("\n\n\n")[1])
+        self.assertEqual(len(only_wrapper), 14, only_wrapper)
+        commented = "# def parse_and_validate_jsonrpc(raw_body): ...\n# def validate_jsonrpc_payload(raw_body): ...\n"
+        self.assertEqual(len(self._nr07(lib=commented)), 24 + len(guard.NR07_BAD_HTTP_CODES))
+        for broken in ("def broken(:\n", "raise SystemExit(0)\n", "import module_that_does_not_exist_rv\n"):
+            with self.subTest(broken=broken):
+                self.assertTrue(any("cannot be loaded" in d for d in self._nr07(lib=broken)))
+
+    def test_nr07_each_semantic_regression_is_named(self) -> None:
+        for old, new, case in (
+            ('if "error" in obj and obj["error"] is not None:', "if False:", "JSON-RPC error beside a result"),
+            ('if obj["result"] is None:', "if False:", "null result"),
+            (", parse_constant=_reject_json_constant", "", "NaN constant"),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.lib_src.count(old), 1)
+                details = self._nr07(lib=self.lib_src.replace(old, new))
+                self.assertEqual(len(details), 3, details)
+                self.assertTrue(all(case in d for d in details), details)
+
+    def test_nr07_degraded_bench_sample_error_is_reported(self) -> None:
+        prefix = "JSON-RPC validator fails truth table (_bench_sample_error: "
+        cases = [case for case, _raw, _want in guard.NR07_TRUTH_TABLE]
+        valid, bodies = cases[:1], cases[1:]
+        http = [f"HTTP {code} with a valid result" for code in guard.NR07_BAD_HTTP_CODES]
+        self.assertTrue({"000", "204", "429", "500"} <= set(guard.NR07_BAD_HTTP_CODES))
+        substring = ["JSON-RPC error beside a result", "null result", "malformed JSON", "NaN constant"]
+        for body, want in (
+            ("return None", bodies + http),
+            ("return validate_jsonrpc_payload(body.decode())[1]", http),
+            ("return None if code == '200' else 'http'", bodies),
+            ("return None if code == '200' and b'\"result\"' in body else 'bad'", substring),
+            ("return 'bad'", valid), ("return ''", cases + http), ("return False", cases + http),
+            ("raise ValueError", cases + http), ("raise SystemExit(0)", cases + http),
+        ):
+            with self.subTest(body=body):
+                lib = f"{self.lib_src}\n\ndef _bench_sample_error(method, code, body):\n    {body}\n"
+                self.assertEqual(self._nr07(lib=lib), [f"{prefix}{case})" for case in want])
+                self.assertEqual({v.rule_id for v in guard.run_audit(self.root)}, {"NR-07"})
+        missing = self.lib_src.replace("def _bench_sample_error(", "def _bench_sample_error_gone(")
+        self.assertNotEqual(missing, self.lib_src)
+        self.assertEqual(len(self._nr07(lib=missing)), len(cases + http))
+
+    def test_nr07_daemon_must_call_the_validator_outside_comments_and_strings(self) -> None:
+        call = "ok, result, err = lib.parse_and_validate_jsonrpc(raw)"
+        self.assertIn(call, self.daemon_src)
+        fakes = (self.daemon_src.replace(call, f"ok, result, err = True, raw, None  # {call}"),
+                 f'"""{call}"""\n', "def parse_and_validate_jsonrpc(raw):\n    return True, raw, None\n", "def broken(:\n")
+        for i, source in enumerate(fakes):
+            with self.subTest(fake=i):
+                self.assertEqual(self._nr07(daemon=source),
+                                 ["Probe daemon never calls parse_and_validate_jsonrpc in executable code"])
+        (self.root / "collector" / "probe_daemon.py").unlink()
+        self.assertIn("Missing collector/probe_daemon.py", [v.detail for v in guard.run_audit(self.root)])
+
+    def test_nr07_isolated_loading_leaves_no_global_state_or_bytecode(self) -> None:
+        modules, path = dict(sys.modules), list(sys.path)
+        self.assertEqual(self._nr07(lib="import sys\nsys.path.insert(0, '/nonexistent')\n" + self.lib_src.replace(
+            "from __future__ import annotations\n", "", 1)), [])
+        self.assertEqual(sys.path, path)
+        self.assertEqual({k: v for k, v in sys.modules.items() if k in modules}, modules)
+        self.assertFalse([m for m in set(sys.modules) - set(modules) if "probe_lib" in m])
+        self.assertFalse(list(self.root.rglob("__pycache__")))
 
 
 _FAST_PATH_FRAGMENTS = [

@@ -608,7 +608,7 @@ def _dataset(
         ("text/plain", "/llms.txt"),
         *extra_dist,
     ]
-    doi = str(cfg.get("zenodo_doi") or "").strip()
+    doi = sc.concept_doi(cfg)
     hf_url = str(cfg.get("hf_dataset_url") or "").strip()
     same_as = [u for u in (f"https://doi.org/{doi}" if doi else "", hf_url) if u]
     ds: dict[str, Any] = {

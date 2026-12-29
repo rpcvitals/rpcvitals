@@ -20,8 +20,8 @@
 - Release gates are anchored strictly on objective engineering criteria: third-party probe precision, Paid/Public tier isolation, reproducible verification commands, and redacted raw evidence — never on any provider's leaderboard rank.
 
 ### `NR-05` Third-Party Cloud Probes & Strict Tier Isolation
-- Production probes target 8 global hubs (`Frankfurt`, `Newark`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted on mainstream third-party public clouds (DigitalOcean, Vultr, Linode, AWS, etc.) and never inside any benchmarked provider's own facility.
-- `config/providers*.json` must declare `probe_regions` (`>= 8` cities including `Seoul`), `forbidden_clouds`, and `tier_policy`. Cloud vendor, region, and ASN are disclosed publicly on `/status/`.
+- Production probes target 8 global hubs (`Frankfurt`, `N. Virginia`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted on mainstream third-party public clouds (DigitalOcean, Vultr, Linode, AWS, etc.) and never inside any benchmarked provider's own facility.
+- `config/providers*.json` must declare `probe_regions` (unique `id` and `city`, `>= 8` distinct cities including `Seoul`, a known `continent`), a non-empty `forbidden_clouds` list, and a `tier_policy` object (`isolation`, `public`, `paid`). No `cloud_hint` may match a forbidden cloud or any benchmarked provider. Cloud vendor, region, and ASN are disclosed publicly on `/status/`.
 - `Paid / Production` and `Public / Free` tiers are measured, aggregated, and published on strictly separate tracks.
 
 ### `NR-06` Zero Secrets/PII Leakage & Safe Verification Commands
@@ -32,6 +32,7 @@
 ### `NR-07` Real JSON-RPC POST & Semantic Error Validation
 - `HTTP OPTIONS` (edge CDN 204 checks) is never used as the RPC leaderboard ranking basis.
 - Every probe sends a real JSON-RPC `POST` request and verifies that the response is a valid JSON object containing `"result"` and no `"error"` object (preventing HTTP 200 rate-limit or out-of-sync errors from recording artificial low latency).
+- The gate executes the shared validator against a fixed truth table (valid result, error object, null or missing result, non-object, malformed JSON, `NaN`, empty body) and requires the probe daemon to call it in executable code.
 
 ### `NR-08` Independent Brand, DNS, Zero-History Public Repository & Transparent Disclosure
 - **Domain & DNS Independence**: `https://rpcvitals.com` is the sole canonical origin (`www.rpcvitals.com`, `rpcvitals.org`, and `rpcvitals.io` 301-redirect to apex) operated on an independent Cloudflare account and nameservers separate from any benchmarked provider.

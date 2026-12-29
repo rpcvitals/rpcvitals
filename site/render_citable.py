@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import render_ai as ai
+import site_config as sc
 
 
 def _usd(v: Any, digits: int = 2) -> str:
@@ -26,7 +27,7 @@ def _plural(n: int, singular: str, plural: str | None = None) -> str:
 
 
 def _doi_fields(cfg: dict[str, Any]) -> tuple[str | None, str | None]:
-    doi = str(cfg.get("zenodo_doi") or "").strip()
+    doi = sc.concept_doi(cfg)
     return (doi, f"https://doi.org/{doi}") if doi else (None, None)
 
 
