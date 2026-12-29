@@ -35,10 +35,12 @@ NOW = 1_800_000_000.0
 
 def _lat(ts: float, provider: str = PA, *, env: str | None = PROD, ok: bool = True, p50: float | None = 40.0,
          p95: float | None = 50.0, p99: float | None = 60.0, city: str | None = None, tag: str = "") -> dict:
+    raw = [p50] * 4 if ok and p50 is not None and p50 >= 0 else []
     rec = {"schema_version": 1, "kind": "latency", "ts_epoch": ts, "ts_utc": store.utc_iso(ts),
            "region_id": REGION["id"], "city": city or REGION["city"], "continent": REGION["continent"],
            "tier": "public", "provider": provider, "chain": "eth", "method": "eth_blockNumber", "ok": ok,
-           "p50_ms": p50, "p95_ms": p95, "p99_ms": p99, "samples": 5, "error": None if ok else "timeout"}
+           "p50_ms": p50, "p95_ms": p95, "p99_ms": p99, "samples": len(raw), "error": None if ok else "timeout",
+           "raw_samples_ms": raw, "attempted_count": 5, "success_count": 5 if ok else 0}
     if env is not None:
         rec["env"] = env
     rec["record_id"] = daemon.make_record_id("latency", ts, provider, ok, p50, p95, p99, env, tag)
@@ -148,7 +150,9 @@ class TestStoreGuards(unittest.TestCase):
         rel = snap["reliability_24h"]
         self.assertEqual((rel[PC]["samples"], rel[PC]["success_rate"]), (4, 0.0))
         self.assertEqual(rel[PA]["success_rate"], 0.75)
-        self.assertEqual((rel[PA]["p95_ms"], rel[PA]["tail_source"]), (50.0, "request_samples"))
+        self.assertEqual((rel[PA]["request_attempts"], rel[PA]["request_successes"]), (20, 15))
+        # 3 good batches = 12 pooled requests: below the P95 gate, and batch-level p95_ms values are never a substitute.
+        self.assertEqual((rel[PA]["p50_ms"], rel[PA]["p95_ms"], rel[PA]["tail_source"]), (40.0, None, None))
         self.assertEqual((rel[PC]["p95_ms"], rel[PC]["p99_ms"], rel[PC]["tail_source"]), (None, None, None))
 
     def test_unconfigured_provider_never_ranked(self) -> None:
@@ -158,6 +162,18 @@ class TestStoreGuards(unittest.TestCase):
         out = agg.aggregate_latency(rows, [REGION["city"]], [PA])
         self.assertEqual(out["reliability_24h"], {})
         self.assertEqual(out["providers_coverage"], {PA: {"records": 0, "ok_records": 0, "status": "no_data"}})
+
+    def test_coverage_status_follows_request_counts(self) -> None:
+        for att, succ, samples, status in ((3, 2, [], "no_warm_samples"), (3, 3, [], "no_warm_samples"), (3, 0, [], "all_failed"),
+                                           (0, 0, [], "no_data"), (None, None, [], "no_data"), (3, 2, [9.0], "measured")):
+            for ok in (0, 1):
+                with self.subTest(att=att, succ=succ, samples=samples, ok=ok):
+                    row = {"provider": PA, "chain": "eth", "ok": ok, "error": "http_503", "city": REGION["city"],
+                           "continent": REGION["continent"], "method": "eth_blockNumber", "attempted_count": att,
+                           "success_count": succ, "raw_samples_json": json.dumps(samples)}
+                    out = agg.aggregate_latency([row], [REGION["city"]], [PA])
+                    self.assertEqual(out["providers_coverage"][PA], {"records": 1, "ok_records": ok, "status": status})
+                    self.assertEqual(out["method_reliability"], {PA: {"eth_blockNumber": round(succ / att, 4)} if att else {}})
 
     def test_build_out_overlapping_out_dir_rejected(self) -> None:
         def runner(*_a, **_k):
@@ -209,7 +225,8 @@ class TestScoringFailures(unittest.TestCase):
 
 
 class TestDaemonResilience(unittest.TestCase):
-    bench = staticmethod(lambda _u, _b, _n: {"ok": True, "warm_ttfb": {"count": 3, "p50": 9.0, "p95": 11.0}})
+    bench = staticmethod(lambda _u, _b, _n: {"ok": True, "raw_samples_ms": [9.0] * 3, "attempted_count": 4,
+                                             "success_count": 4, "warmup_ok": True, "reused_count": 3})
 
     def test_heartbeat_survives_incomplete_read(self) -> None:
         def rpc(_url, _method, _params):

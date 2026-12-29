@@ -39,7 +39,8 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             self.assertEqual(r_wrong["statusCode"], 403)
 
             def fake_bench(_u: str, _b: str, count: int) -> dict:
-                return {"ok": True, "warm_ttfb": {"p50": 18.5, "p95": 24.0, "max": 28.0, "count": count}, "http_codes": {"200": count}}
+                return {"ok": True, "raw_samples_ms": [18.5] * count, "attempted_count": 1 + count, "success_count": 1 + count,
+                        "warmup_ok": True, "reused_count": count, "transport": "http_pool", "http_codes": {"200": 1 + count}}
 
             r_ok = lp.handler(
                 {"headers": {"authorization": "Bearer " + tok}},
@@ -97,11 +98,13 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             (False, None, "http_503", 5.0),
             (False, None, "http_503", 5.0),
         ])
-        res = lp._stdlib_bench("https://rpc.example/", '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
-                               3, rpc_fn=lambda *_a: next(seq))
+        with mock.patch.object(lp.daemon, "BENCH_PACE_SECS", 0):
+            res = lp._stdlib_bench("https://rpc.example/", '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}',
+                                   3, rpc_fn=lambda *_a: next(seq))
         self.assertFalse(res["ok"])
         self.assertTrue(res["polluted"])
-        self.assertEqual((res["attempted_count"], res["success_count"], res["failure_count"]), (3, 1, 2))
+        self.assertEqual((res["attempted_count"], res["success_count"], res["failure_count"]), (4, 2, 2))
+        self.assertEqual(res["raw_samples_ms"], [20.0], "the valid measured request of a partly failed batch is kept")
         self.assertEqual(res["transport"], "http_pool")
 
     def test_wave2_leaderboard_request_p95_single_race_and_no_call_price_backfill_sub(self) -> None:
@@ -114,9 +117,9 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             },
             "reliability_24h": {
                 "BlockVectra": {"samples": 10, "success_rate": 1.0, "error_rate": 0.0, "p50_ms": 25.0,
-                                "p95_ms": 45.0, "region_p95_ms": {"eu-fra": 30.0}, "tail_source": "request_samples"},
+                                "p95_ms": 45.0, "region_p95_ms": {"eu-fra": 30.0}, "tail_source": "exact_pooled_samples"},
                 "PublicNode": {"samples": 10, "success_rate": 1.0, "error_rate": 0.0, "p50_ms": 20.0,
-                               "p95_ms": 40.0, "region_p95_ms": {"eu-fra": 28.0}, "tail_source": "request_samples"},
+                               "p95_ms": 40.0, "region_p95_ms": {"eu-fra": 28.0}, "tail_source": "exact_pooled_samples"},
             },
             "method_reliability": {"BlockVectra": {"eth_blockNumber": 1.0, "eth_call": 0.0}},
             "freshness_race_eu": {"eth_mainnet_samples": [

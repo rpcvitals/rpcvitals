@@ -30,7 +30,7 @@ XSS_NAME = 'Evil</script><img src=x onerror=alert(1)>|Co'
 
 def _cmd(host: str) -> str:
     return (
-        "curl -sS -w ' ttfb=%{time_starttransfer}s\\n' -H 'Content-Type: application/json' "
+        "curl -sS -w ' total=%{time_total}s\\n' -H 'Content-Type: application/json' "
         f"-d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_blockNumber\",\"params\":[]}}' 'https://{host}/eth'"
     )
 

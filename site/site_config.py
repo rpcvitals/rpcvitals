@@ -33,6 +33,9 @@ SITE_DEFAULTS: dict[str, str] = {
 
 HEALTHY_STATUSES = frozenset({"healthy", "ok", "up", "online"})
 BASELINE_PREVIEW = "baseline_preview"
+# ``curl -w`` format of every published Verify command. It times one cold request, so unlike the ranked warm
+# keep-alive samples the figure includes DNS, TCP and TLS setup, and the output says so itself.
+VERIFY_WRITE_OUT = " total=%{time_total}s (single request incl. connection setup)\\n"
 
 # (key, label, weight %) — mirrors docs/architecture.md section 2.
 DIMENSIONS: list[tuple[str, str, int]] = [
@@ -74,6 +77,12 @@ class ProbeSample(TypedDict, total=False):
     p99_ms: float | None
     samples: int
     error: str | None
+    raw_samples_ms: list[float]
+    attempted_count: int
+    success_count: int
+    warmup_ok: bool
+    reused_count: int
+    transport: str
 
 
 class HubObservation(TypedDict, total=False):

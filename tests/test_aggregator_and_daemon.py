@@ -40,6 +40,13 @@ PA, PB = PROVIDERS[0], PROVIDERS[1]
 TIER_BASE = {"public": 100.0, "paid": 5.0}
 
 
+def _batch(ms: float | None, n: int = 15) -> dict:
+    """Request-level fields of one batch: 1 warmup + ``n`` measured requests with median ``ms``, all failed for ``None``."""
+    raw = [] if ms is None else [ms] * (n - n // 3) + [ms + 4] * (n // 3)
+    return {"ok": ms is not None, "p50_ms": ms, "samples": len(raw), "raw_samples_ms": raw, "attempted_count": 1 + n,
+            "success_count": 1 + n if raw else 0, "warmup_ok": bool(raw), "reused_count": len(raw), "transport": "http_pool"}
+
+
 def _rec(kind: str, ts: float, region: dict, tier: str | None = None, **extra) -> dict:
     rec = {
         "schema_version": 1, "kind": kind, "ts_utc": store.utc_iso(ts), "ts_epoch": ts, "env": "rpcvitals-prod",
@@ -62,15 +69,14 @@ def build_probe_files(ingest: pathlib.Path, now: float) -> None:
                 for day in range(7):
                     ts = now - 60 - day * 86400
                     recs.append(_rec("latency", ts, region, tier, provider=prov, chain="eth",
-                                     method="eth_blockNumber", ok=True, p50_ms=p50 + day, p95_ms=p50 + day + 2,
-                                     p99_ms=p50 + day + 5, samples=5))
+                                     method="eth_blockNumber", **_batch(p50 + day)))
                 recs.append(_rec("latency", now - 50, region, tier, provider=prov, chain="eth", method="eth_call",
-                                 ok=False, p50_ms=None, samples=0,
+                                 **_batch(None),
                                  error=f"jsonrpc_error:-32005 at /v2/{FAKE_PATH_SECRET} key {FAKE_KEY}",
                                  endpoint=f"https://paid.invalid/rpc?api_key={FAKE_KEY}",
                                  note="Bearer " + FAKE_BEARER))
                 recs.append(_rec("latency", now - 40, region, tier, provider=prov, chain="base",
-                                 method="eth_blockNumber", ok=True, p50_ms=p50 + 1, p95_ms=p50 + 3, p99_ms=p50 + 4))
+                                 method="eth_blockNumber", **_batch(p50 + 1)))
                 recs.append(_rec("workload", now - 45, region, tier, provider=prov, chain="eth",
                                  workload="getlogs_1000", ok=True, latency_ms=base * 3, block_span=1000,
                                  est_1m_backfill_secs=base * 3))
@@ -122,7 +128,9 @@ class TestAggregatorEndToEnd(unittest.TestCase):
             self.assertTrue(vals and all(lo <= v < hi for v in vals), vals)
             for prov, rel in snap["reliability_24h"].items():
                 self.assertTrue(lo <= rel["p50_ms"] < hi, (prov, rel))
-                self.assertAlmostEqual(rel["success_rate"], 16 / 24, places=3)
+                # Ethereum only: 8 good + 8 failed batches of 1+15 requests; the 8 good Base batches never dilute it.
+                self.assertEqual((rel["request_attempts"], rel["success_rate"]), (256, 0.5))
+                self.assertEqual((rel["pooled_samples"], rel["tail_source"]), (120, "exact_pooled_samples"))
                 self.assertGreaterEqual(rel["jitter_p99_p50"], 1.0)
             self.assertEqual(set(snap["multichain_matrix"]), {"eth", "base"})
             wl = snap["real_workload"][PA]
@@ -308,7 +316,8 @@ class TestProbeDaemon(unittest.TestCase):
 
         def bench(url, _body, _n):
             return {"ok": False, "error": f"curl: (6) failed {url}", "polluted": True} if "paid" in url else {
-                "ok": True, "warm_ttfb": {"count": 4, "p50": 42.0, "p95": 50.0, "max": 55.0}, "http_codes": {"200": 5}}
+                "ok": True, "raw_samples_ms": [41.0, 42.0, 42.0, 55.0], "attempted_count": 5, "success_count": 5,
+                "warmup_ok": True, "reused_count": 4, "transport": "http_pool", "http_codes": {"200": 5}}
 
         def rpc(url, method, params):
             if method == "eth_getLogs":
@@ -333,6 +342,10 @@ class TestProbeDaemon(unittest.TestCase):
         self.assertTrue(paid and all(not r["ok"] for r in paid))
         public = [r for r in recs if r.get("tier") == "public" and r["kind"] == "latency"]
         self.assertTrue(public and all(r["p50_ms"] == 42.0 for r in public))
+        for rec in public:  # one batch never carries a tail quantile (its max is not a P99)
+            self.assertEqual((rec["p95_ms"], rec["p99_ms"], rec["samples"]), (None, None, 4))
+            self.assertEqual((rec["raw_samples_ms"], rec["attempted_count"], rec["success_count"], rec["warmup_ok"],
+                              rec["reused_count"], rec["transport"]), ([41.0, 42.0, 42.0, 55.0], 5, 5, True, 4, "http_pool"))
         self.assertIn("base", {r["chain"] for r in public})
         kinds = {(r.get("tier"), r["kind"]) for r in recs}
         self.assertTrue({("public", "workload"), ("public", "freshness"), ("paid", "workload")} <= kinds)
@@ -345,7 +358,7 @@ class TestProbeDaemon(unittest.TestCase):
     def test_daemon_records_roundtrip_through_store(self) -> None:
         args = daemon.build_parser().parse_args(["--region-id", "eu-fra", "--sink-dir", "unused"])
         ctx = daemon.ProbeContext(CFG, args)
-        bench = lambda _u, _b, _n: {"ok": True, "warm_ttfb": {"count": 3, "p50": 9.0, "p95": 11.0, "max": 12.0}}
+        bench = lambda _u, _b, _n: _batch(9.0, 3)
         recs = daemon.run_round(ctx, ["public"], 1, 15, bench_fn=bench, ntp_fn=lambda: None, ts=self_ts())
         with tempfile.TemporaryDirectory() as td:
             path = daemon.write_jsonl_atomic(pathlib.Path(td) / "r.jsonl", recs)
@@ -592,7 +605,7 @@ class TestDaemonConcurrency(unittest.TestCase):
 
         def bench(_u, _b, _n):
             _track_overlap()
-            return {"ok": True, "warm_ttfb": {"count": 3, "p50": 9.0, "p95": 11.0, "max": 12.0}}
+            return _batch(9.0, 3)
 
         def rpc(_url, method, _params):
             return (True, "0x10", None, 5.0) if method == "eth_blockNumber" else (True, "0x0", None, 7.0)
@@ -654,21 +667,26 @@ class TestDaemonConcurrency(unittest.TestCase):
                 conn.close()
 
     def test_wave2_request_p95_method_reliability_and_multi_region_freshness(self) -> None:
+        # The per-batch p50/p95/p99 columns are decoys: only the pooled request samples may produce a quantile.
+        fra, syd = [20.0] * 18 + [45.0] * 2, [360.0] * 19 + [900.0]
         rows = [
-            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 20.0, "p95_ms": 45.0, "p99_ms": 60.0,
+            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 1.0, "p95_ms": 2.0, "p99_ms": 3.0,
              "error": None, "city": "Frankfurt", "continent": "EU", "method": "eth_blockNumber",
-             "region_id": "eu-fra", "attempted_count": 3, "success_count": 3},
+             "region_id": "eu-fra", "attempted_count": 21, "success_count": 21, "raw_samples_json": json.dumps(fra)},
             {"provider": PA, "chain": "eth", "ok": 0, "p50_ms": None, "p95_ms": None, "p99_ms": None,
              "error": "http_503", "city": "Frankfurt", "continent": "EU", "method": "eth_call",
-             "region_id": "eu-fra", "attempted_count": 3, "success_count": 0},
-            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 360.0, "p95_ms": 45.0, "p99_ms": 60.0,
+             "region_id": "eu-fra", "attempted_count": 21, "success_count": 0, "raw_samples_json": "[]"},
+            {"provider": PA, "chain": "eth", "ok": 1, "p50_ms": 1.0, "p95_ms": 2.0, "p99_ms": 3.0,
              "error": None, "city": "Sydney", "continent": "OC", "method": "eth_blockNumber",
-             "region_id": "oc-syd", "attempted_count": 3, "success_count": 3},
+             "region_id": "oc-syd", "attempted_count": 21, "success_count": 21, "raw_samples_json": json.dumps(syd)},
         ]
         lat = agg.aggregate_latency(rows, ["Frankfurt", "Sydney"], [PA])
         self.assertEqual(lat["method_reliability"][PA], {"eth_blockNumber": 1.0, "eth_call": 0.0})
-        self.assertEqual(lat["reliability_24h"][PA]["p95_ms"], 45.0)
-        self.assertAlmostEqual(lat["reliability_24h"][PA]["success_rate"], 6 / 9, places=3)
+        rel = lat["reliability_24h"][PA]
+        self.assertEqual((rel["pooled_samples"], rel["p50_ms"], rel["p95_ms"], rel["p99_ms"]), (40, 202.5, 360.0, None))
+        self.assertEqual(rel["region_p95_ms"], {"eu-fra": 45.0, "oc-syd": 360.0})
+        self.assertAlmostEqual(rel["success_rate"], 42 / 63, places=3)
+        self.assertEqual(lat["competitor_8hub_post_p50_ms"], {"Frankfurt": {PA: 20.0}, "Sydney": {PA: 360.0}})
 
         # Multi-region freshness keeps both EU and NA regions and drops single-provider blocks.
         f_rows = [

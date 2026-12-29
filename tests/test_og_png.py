@@ -17,7 +17,7 @@ SITE = {"brand_name": "RPCVitals", "tagline": "Core RPC Vitals", "site_origin": 
 DIMS = {"global_latency": 66.15, "block_freshness": 99.83, "total_data_freshness": 70.96,
         "method_consistency": 97.13, "reliability_ws": None, "efficiency_value": 68.74}
 ROW_A = {"provider": "Provider Alpha", "tier": "public", "rank": 1, "overall_score": 78.07, "score_lo": 72.5,
-         "score_hi": 83.6, "global_hub_p50_ms": 69.5, "global_hub_p95_ms": 175.0, "best_hub_ms": 16.0,
+         "score_hi": 83.6, "global_hub_p50_ms": 69.5, "request_p95_ms": 175.0, "best_hub_ms": 16.0, "worst_hub_ms": 210.0,
          "observed_at": "2026-12-18T10:00:13Z", "dimension_scores": DIMS}
 ROW_B = {"provider": "Provider Beta (Paid) & Co | 100%?!", "tier": "paid", "rank": 2, "overall_score": 71.2,
          "global_hub_p50_ms": 88.0, "dimension_scores": {"latency": 80, "freshness": 60, "efficiency": 50}}

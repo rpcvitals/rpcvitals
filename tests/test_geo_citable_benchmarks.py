@@ -263,7 +263,8 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
             "kind": "aggregate_snapshot", "tier": "paid",
             "competitor_8hub_post_p50_ms": {c: {p: 12.0 + i for i, p in enumerate(paid_provs)} for c in hubs},
             "reliability_24h": {p: {"samples": 50, "success_rate": 0.999, "error_rate": 0.001, "p50_ms": 14.0 + i,
-                                    "p95_ms": 22.0 + i, "p99_ms": 30.0 + i, "tail_source": "request_samples"}
+                                    "p95_ms": 22.0 + i, "p99_ms": 30.0 + i, "region_p95_ms": {"eu-fra": 20.0 + i},
+                                    "tail_source": "exact_pooled_samples"}
                                 for i, p in enumerate(paid_provs)},
             "freshness_race_eu": {"eth_mainnet_samples": [
                 {"block": 27000000 + b, "region_id": "eu-fra",

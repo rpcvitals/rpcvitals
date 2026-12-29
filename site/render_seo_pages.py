@@ -29,7 +29,7 @@ _PADS = ("Same rules for every provider.", "Open data and reproducible.", "Real 
 _FILLER = "Open data, published anchors and identical rules for every benchmarked provider"
 _DIM_INTENT = { "global_latency": "Real JSON-RPC POST round-trip per hub; responses carrying an error object count as failed.",
     "block_freshness": "Head-block arrival lag versus the first-seen block; exposes endpoints that serve cached heads.",
-    "total_data_freshness": "Head lag plus RPC P95: the full time from an on-chain fact to a usable response.",
+    "total_data_freshness": "Head lag plus RPC P95 of the same probe region: the full time from an on-chain fact to a usable response.",
     "method_consistency": "Balance across head, state, call, log and archive methods; catches head-only routing.",
     "reliability_ws": "Unavailability, JSON-RPC / HTTP error rate, P99/P50 jitter and WebSocket newHeads drops.",
     "efficiency_value": "Verified published effective $/1M Standard Mix requests, eth_getLogs $/1M and chain breadth."}
@@ -571,8 +571,9 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
         _p(f"Hubs: {rh.esc(', '.join(hubs) or 'eight global cities')}. Every production probe runs on a mainstream third-party "
            "public cloud and never inside any benchmarked provider's own facility. Cloud, region and ASN are published so anyone "
            "can verify vantage independence, and NTP drift is tracked to bound freshness timing error. Requests are paced at the "
-           "same rate for every provider over keep-alive HTTP/2; each response must be a JSON object that contains a result and "
-           "no error before it counts as a success."),
+           "same rate for every provider over a warm keep-alive connection and timed until the last response byte. Success "
+           "requires HTTP 200 and a JSON object that contains a result and no error; the warmup request and every failure stay "
+           "in the reliability denominator. Quantiles are exact over all pooled requests: P95 needs at least 20, P99 100."),
         rh._table(["City", "<th class='l'>Cloud</th>", "<th class='l'>Region</th>", "<th class='l'>ASN</th>",
                    "<th class='l'>Status</th>"], probe_rows) if probe_rows else "",
         _p("Live heartbeat and drift per probe: <a href='/status/'>/status/</a>."))
@@ -744,12 +745,13 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
     if excl and not ranked:
         name = excl["provider"]
     score, p50, w = ai.provider_score(r), r.get("global_hub_p50_ms"), ai.workload_for(lb, name)
+    req_p95 = r.get("request_p95_ms")  # request-level tail; without one the card shows the slowest hub as just that
+    tail = f"Request P95 {rh._val(req_p95, ' ms')}" if req_p95 is not None else f"Worst hub {rh._val(r.get('worst_hub_ms'), ' ms')}"
     tw = (_scoring_meta(lb)["tier_weights"].get(str(lb.get("tier") or "public")) or scoring.DIMENSION_WEIGHTS)
     eff, raw = r.get("effective_weights") or {}, r.get("dimension_scores") or {}
     kpis = "".join(rh._card(h, v, s) for h, v, s in [
         ("6-Dim Score", rh._val(score), f"{rh.esc(ai.rank_label(m))} &middot; range {rh.esc(ai.score_range(m))}"),
-        ("Global Hub P50", rh._val(p50, " ms"), f"Avg {rh._val(r.get('global_hub_avg_ms'), ' ms')} &middot; "
-                                                  f"P95 {rh._val(r.get('global_hub_p95_ms'), ' ms')}"),
+        ("Global Hub P50", rh._val(p50, " ms"), f"Avg {rh._val(r.get('global_hub_avg_ms'), ' ms')} &middot; {tail}"),
         ("Total Data Freshness", rh._val(r.get("total_data_freshness_ms"), " ms"), f"Coverage {rh._val(m['coverage_pct'], '%')}"),
         ("Deep Archive", rh._val(w.get("success_pct"), "%"), f"getLogs span {rh._val(w.get('max_block_span'))}")])
     status = (_p(f"<strong>Not ranked in the {rh.esc(lb.get('tier', 'public'))} tier:</strong> {rh.esc(rh.human(excl['kind_label']))}"
@@ -810,15 +812,16 @@ def render_provider_detail_html(lb: dict[str, Any], prov: Any, compare_routes: l
     cmd = r.get("verify_curl")
     examples = _provider_commands(lb, cli, slug) if ranked else [f"{cli} pricing"]
     verify_sec = rh._section("Verify Locally",
-        _p("Run the exact command the probes use. The response must contain a result and no error.") if cmd else "",
+        _p("Sends one probe request; the response must contain a result and no error. Its <code>time_total</code> includes "
+           "DNS, TCP and TLS setup, so it reads higher than the ranked samples, which are timed on a warm connection.") if cmd else "",
         _pre(cmd) if cmd else "", _p(rh._verify_btn(cmd)) if cmd else "", _pre(*examples, f"{cli} top --limit 10"),
         _p(f"Raw samples: <a href='/api/v1/evidence/latest.jsonl'>evidence JSONL</a> &middot; official docs: "
            f"{rh._docs_link(r, 'Official Docs') or rh.NA} &middot; official pricing: {rh._pricing_link(r, 'Pricing') or rh.NA} "
            f"&middot; <a href='{rh.esc(cfg['public_repo_url'])}/issues/new?template=challenge-benchmark.yml' rel='noopener'>Challenge or correct on GitHub</a>"),
         rh.NA_FOOTNOTE)
-    hub_txt = (f"Global hub P50 is {_t(p50, ' ms')}, average {_t(r.get('global_hub_avg_ms'), ' ms')} and P95 "
-               f"{_t(r.get('global_hub_p95_ms'), ' ms')}" + (f"; fastest hub {best[0]} at {ai.fmt(best[1], ' ms')}, slowest hub "
-                                                            f"{worst[0]} at {ai.fmt(worst[1], ' ms')}" if best and worst else ""))
+    hub_txt = (f"Global hub P50 is {_t(p50, ' ms')}, average {_t(r.get('global_hub_avg_ms'), ' ms')} and request-level P95 "
+               f"{_t(req_p95, ' ms')}" + (f"; fastest hub {best[0]} at {ai.fmt(best[1], ' ms')}, slowest hub "
+                                          f"{worst[0]} at {ai.fmt(worst[1], ' ms')}" if best and worst else ""))
     faq = [(f"What is {name}'s {brand} 6-dim score?",
             (f"In the {_snap_text(lb)} snapshot {name} scores {ai.fmt(score)} out of 100 (rank {ai.rank_label(m)}, status "
              f"{m['rank_status']}), with a score range of {ai.score_range(m)} and {_t(m['coverage_pct'], '%')} measured coverage."
@@ -903,11 +906,12 @@ def render_chain_detail_html(lb: dict[str, Any], chain: str, compare_routes: lis
     repro = rh._section( "Reproduce With Standard JSON-RPC",
         _p(f"Set <code>RPC_URL</code> to any {rh.esc(label)} endpoint. The first call must return "
            f"<code>{rh.esc(cat.get('chain_id_hex') or 'the chain ID')}</code>; the second returns the head block used for the "
-           "latency sample. A response containing an error object is a failure, never a fast success." if evm else
+           "latency sample and prints <code>time_total</code>, which for a single request includes connection setup. "
+           "A response containing an error object is a failure, never a fast success." if evm else
            f"Use the standard head method of the {rh.esc(label)} JSON-RPC family; responses with an error object count as failures."),
         _pre("curl -sS -H 'Content-Type: application/json' -d "
              "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_chainId\",\"params\":[]}' \"$RPC_URL\"",
-             "curl -sS -w ' ttfb=%{time_starttransfer}s\\n' -H 'Content-Type: application/json' -d "
+             f"curl -sS -w '{sc.VERIFY_WRITE_OUT}' -H 'Content-Type: application/json' -d "
              "'{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"eth_blockNumber\",\"params\":[]}' \"$RPC_URL\"",
              workloads) if evm else _pre(workloads))
     others = rh._section("Other Benchmarked Chains", _nav(

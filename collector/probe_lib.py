@@ -29,6 +29,9 @@ USER_AGENT = "rpcvitals-probe/1.0"
 MAX_API_RESP_BYTES = 8 * 1024 * 1024
 # Per-response cap for curl benches: large but legitimate JSON (full blocks, logs) is parsed whole, never truncated.
 MAX_BODY_BYTES = 4 * 1024 * 1024
+# A tail quantile is published only from this many pooled request samples on; below the gate it is ``None``.
+MIN_P95_SAMPLES = 20
+MIN_P99_SAMPLES = 100
 
 CONTINENT_ORDER = {"EU": 0, "NA": 1, "AS": 2, "OC": 3, "SA": 4, "AF": 5}
 
@@ -296,6 +299,26 @@ def summarize_samples(values: list[float]) -> dict[str, float | int | None]:
     }
 
 
+def median_sorted(ordered: list[float]) -> float | None:
+    """Median of an ascending list (``None`` when empty); ``a + (b - a) / 2`` cannot overflow like ``(a + b) / 2``."""
+    if not ordered:
+        return None
+    mid = len(ordered) // 2
+    return ordered[mid] if len(ordered) % 2 else ordered[mid - 1] + (ordered[mid] - ordered[mid - 1]) / 2.0
+
+
+def exact_quantiles(samples: list[float]) -> tuple[float | None, float | None, float | None]:
+    """Exact ``(p50, p95, p99)`` of individual request samples: the median plus nearest-rank tails in integer
+    arithmetic, gated at ``MIN_P95_SAMPLES`` / ``MIN_P99_SAMPLES``. Never feed it per-batch quantiles."""
+    s, n = sorted(samples), len(samples)
+
+    def _tail(pct: int, min_n: int) -> float | None:
+        return round(float(s[(pct * n + 99) // 100 - 1]), 1) if n >= min_n else None
+
+    mid = median_sorted(s)
+    return None if mid is None else round(float(mid), 1), _tail(95, MIN_P95_SAMPLES), _tail(99, MIN_P99_SAMPLES)
+
+
 def detect_anycast_detour(city: str, pop: str | None) -> bool:
     if not pop or pop == "-":
         return False
@@ -493,8 +516,9 @@ def run_curl_h2_bench(
     ssh_host: str | None = None,
     timeout: int = 12,
 ) -> dict[str, Any]:
-    """Paced curl benchmark. The endpoint (which may embed a paid key) travels via a ``-K -`` config on stdin,
-    never argv; ``--proto =https --tlsv1.3``, no ``~/.curlrc`` (``-q``), no proxies, no redirects.
+    """Paced curl benchmark of the manual CLI only; ranked latency comes from ``probe_daemon.run_http_pool_bench``.
+    The endpoint (which may embed a paid key) travels via a ``-K -`` config on stdin, never argv;
+    ``--proto =https --tlsv1.3``, no ``~/.curlrc`` (``-q``), no proxies, no redirects.
 
     Every request (local or over SSH) is validated on its own: HTTP status, complete (bounded) JSON body with a
     non-null ``result`` and no ``error`` (NR-07). Only semantically successful warm requests feed ``warm_ttfb``;

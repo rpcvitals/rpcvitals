@@ -3,7 +3,9 @@
 Idempotent ingest keyed on ``record_id``; every record is type-checked, redacted and re-checked for secrets before
 it is written, and a malformed record is counted and skipped (never a poison pill). With an ``env`` every record
 must carry exactly that label (untagged / DEV rows never reach a PROD snapshot); negative or non-monotone latency
-quantiles are rejected. Files are ingested incrementally: the consumed byte offset of every ``.jsonl`` is persisted in
+quantiles and contradictory request counts / ``raw_samples_ms`` are rejected. Every published quantile is recomputed
+from those individual request samples, never from per-batch quantiles.
+Files are ingested incrementally: the consumed byte offset of every ``.jsonl`` is persisted in
 ``ingested_files`` together with a SHA-256 fingerprint of the consumed region, so historic files are never re-parsed
 while a same-inode rewrite is detected and fully re-read; records older than the retention floor are dropped so
 pruned rows can never resurrect, and late rows mark their (frozen) day for a rollup recompute.
@@ -22,7 +24,6 @@ import os
 import pathlib
 import shutil
 import sqlite3
-import statistics
 import sys
 import time
 from typing import Any, BinaryIO, Callable
@@ -31,7 +32,9 @@ _COLLECTOR_DIR = pathlib.Path(__file__).resolve().parent.parent / "collector"
 if str(_COLLECTOR_DIR) not in sys.path:
     sys.path.append(str(_COLLECTOR_DIR))
 
+from http_pool import BENCH_TIMEOUT_SECS  # noqa: E402
 from probe_daemon import _FAST_SECRET_HINT_RE, _redact_obj, contains_secret, make_record_id  # noqa: E402
+from probe_lib import exact_quantiles  # noqa: E402
 
 DEFAULT_ENV = "rpcvitals-prod"
 TIERS = ("public", "paid")
@@ -41,6 +44,9 @@ RAW_TABLES = ("probe_heartbeats", "latency_samples", "freshness_samples", "workl
 KIND_TABLES = {"heartbeat": "probe_heartbeats", "latency": "latency_samples", "freshness": "freshness_samples",
                "workload": "workload_samples"}
 MAX_FUTURE_SKEW_SECS = 300.0
+# No request outlives the benchmark's own hard deadline, so a longer sample (1e308 included) is fabricated or corrupt.
+MAX_SAMPLE_MS = BENCH_TIMEOUT_SECS * 1000.0
+REQUEST_FIELDS = frozenset({"raw_samples_ms", "attempted_count", "success_count", "warmup_ok", "reused_count"})
 HEAD_HASH_BYTES = 4096
 MAX_LINE_BYTES = 1 << 20
 MAX_TEXT_CHARS = 512
@@ -177,6 +183,37 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"non-finite JSON constant {name}")
 
 
+def _valid_request_metrics(rec: dict[str, Any]) -> bool:
+    """``attempted_count >= success_count >= 0`` and at most one ``raw_samples_ms`` entry in ``[0, MAX_SAMPLE_MS]`` per
+    successful measured request: the warmup (``warmup_ok``) is never a sample, nor is a request off the warm connection
+    (``reused_count``). Reporting no ``REQUEST_FIELDS`` at all is valid (such a row simply carries no request evidence)."""
+    if not rec.keys() & REQUEST_FIELDS:
+        return True
+    attempted, success = _i(rec.get("attempted_count")), _i(rec.get("success_count"))
+    if attempted is None or success is None or not attempted >= success >= 0:
+        return False
+    max_samples = success
+    if "warmup_ok" in rec:
+        if not isinstance(rec["warmup_ok"], bool):
+            return False
+        max_samples = success - rec["warmup_ok"]
+        if not 0 <= max_samples <= max(0, attempted - 1):  # one attempt is always the warmup, whatever its outcome
+            return False
+    if "reused_count" in rec:
+        reused = _i(rec["reused_count"])
+        if reused is None or not 0 <= reused <= success:
+            return False
+        max_samples = min(max_samples, reused)
+    raw = rec.get("raw_samples_ms", [])
+    return isinstance(raw, list) and len(raw) <= max_samples and all(
+        (v := _num(x)) is not None and 0 <= v <= MAX_SAMPLE_MS for x in raw)
+
+
+def request_samples(raw_samples_json: str | None) -> list[float]:
+    """Individual request latencies of one stored batch (validated at ingest); ``[]`` when it has none."""
+    return [float(v) for v in json.loads(raw_samples_json)] if raw_samples_json else []
+
+
 def get_meta_float(conn: sqlite3.Connection, key: str) -> float | None:
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     try:
@@ -254,7 +291,7 @@ def ingest_record(conn: sqlite3.Connection, record: Any, *, now: float | None = 
         if not provider or not method:
             return "skipped:missing_provider"
         p50, p95, p99 = _num(rec.get("p50_ms")), _num(rec.get("p95_ms")), _num(rec.get("p99_ms"))
-        if not _valid_quantiles(p50, p95, p99):
+        if not _valid_quantiles(p50, p95, p99) or not _valid_request_metrics(rec):
             return "skipped:invalid_metrics"
         params = common + (
             _s(rec.get("continent")), tier, provider, chain, method, ok, p50, p95, p99,
@@ -439,8 +476,9 @@ def prune_rollups_older_than(conn: sqlite3.Connection, cutoff_epoch: float) -> i
 
 def refresh_daily_rollups(conn: sqlite3.Connection, now: float | None = None, refresh_days: int = ROLLUP_REFRESH_DAYS,
                           *, env: str = DEFAULT_ENV, affected_days: set[str] | frozenset[str] = frozenset()) -> int:
-    """Recompute per-day/env/tier/provider/chain P50 rollups of ``env`` for recent days, days not yet rolled up and
-    ``affected_days`` (days that received late rows since their rollup was frozen).
+    """Recompute per-day/env/tier/provider/chain rollups of ``env`` for recent days, days not yet rolled up and
+    ``affected_days`` (days that received late rows since their rollup was frozen). ``p50_ms`` is the exact median of
+    all pooled request samples of the day (partially successful batches included), never a median of batch medians.
 
     Other older days that already have rollups are frozen, so a later raw-data prune never degrades the 7d trend.
     Every day is an indexed ``ts_epoch`` range scan (no per-row ``strftime``).
@@ -459,19 +497,20 @@ def refresh_daily_rollups(conn: sqlite3.Connection, now: float | None = None, re
             day = utc_day(start)
             if day in have and day < recent_floor and day not in affected_days:
                 continue
-            buckets: dict[tuple[str, str, str], list[Any]] = {}
-            for row in conn.execute("SELECT tier, provider, chain, ok, p50_ms FROM latency_samples "
+            buckets: dict[tuple[str, str, str], tuple[list[float], list[int]]] = {}
+            for row in conn.execute("SELECT tier, provider, chain, ok, json_extract(raw, '$.raw_samples_ms') AS "
+                                    "raw_samples_json FROM latency_samples "
                                     "WHERE ts_epoch >= ? AND ts_epoch < ? AND env = ?", (start, start + 86400.0, env)):
-                buckets.setdefault((row["tier"], row["provider"], row["chain"]), []).append(row)
+                samples, oks = buckets.setdefault((row["tier"], row["provider"], row["chain"]), ([], []))
+                samples += request_samples(row["raw_samples_json"])
+                oks.append(row["ok"])
             if not buckets:
                 continue
             conn.execute("DELETE FROM daily_rollups WHERE day = ? AND env = ?", (day, env))
-            for (tier, prov, chain), rows in buckets.items():
-                oks = [float(r["p50_ms"]) for r in rows if r["ok"] and r["p50_ms"] is not None]
-                p50 = round(float(statistics.median(oks)), 1) if oks else None
+            for (tier, prov, chain), (samples, oks) in buckets.items():
                 conn.execute(
                     "INSERT INTO daily_rollups VALUES (?,?,?,?,?,?,?,?,?)",
-                    (day, env, tier, prov, chain, p50, len(oks), len(rows), stamp),
+                    (day, env, tier, prov, chain, exact_quantiles(samples)[0], sum(oks), len(oks), stamp),
                 )
                 written += 1
     return written

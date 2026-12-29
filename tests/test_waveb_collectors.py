@@ -29,6 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "collector"))
 
 import freshness_engine as fe  # noqa: E402
 import http_pool  # noqa: E402
+import probe_daemon as daemon  # noqa: E402
 import probe_lib as lib  # noqa: E402
 import sanitizer as san  # noqa: E402
 import workload_probe as wp  # noqa: E402
@@ -160,13 +161,15 @@ class TestCurlBenchPerRequest(_ServerCase):
         self.assertFalse(res["ok"])
         self.assertTrue(res["polluted"])
 
-    def test_large_json_bodies_are_not_truncated(self) -> None:
+    def test_large_json_bodies_are_not_truncated_and_count_3_sends_1_plus_3(self) -> None:
         url = self.route("/bench/big", lambda _req, _i: (200, _ok(_big_result()), {}))
-        res = lib.run_curl_h2_bench(url, "POST", "{}", count=3, rate="200/s", timeout=5)
-        self.assertTrue(res["ok"], res.get("error_breakdown"))
-        self.assertEqual((res["success_count"], res["total_count"], res["warm_ttfb"]["count"]), (3, 3, 2))
-        self.assertGreater(res["bytes_p50"], 4096)
-        self.assertIsNone(res["jsonrpc_error"])
+        with mock.patch.object(daemon, "BENCH_PACE_SECS", 0):
+            res = daemon.run_http_pool_bench(url, '{"jsonrpc":"2.0","id":1,"method":"eth_getLogs","params":[]}', 3)
+        self.assertTrue(res["ok"], res["error_breakdown"])
+        self.assertEqual(self.srv.hits["/bench/big"], 4, "1 warmup + 3 measured requests on the wire")
+        self.assertEqual((res["success_count"], res["attempted_count"], len(res["raw_samples_ms"])), (4, 4, 3))
+        self.assertEqual((res["reused_count"], res["reconnected_count"]), (3, 0))
+        self.assertIsNone(res["error"])
 
     def test_ssh_mode_validates_each_body_and_keeps_url_off_argv(self) -> None:
         url = "https://rpc.h.test/v9/" + FAKE_KEY

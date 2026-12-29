@@ -17,6 +17,9 @@ import time
 import urllib.parse
 
 MAX_BODY_BYTES = 32 * 1024 * 1024
+# Hard limits of the ranked latency benchmark, identical for every provider, region and probe runtime.
+BENCH_TIMEOUT_SECS = 12.0
+BENCH_MAX_BODY_BYTES = 4 * 1024 * 1024
 MAX_IDLE_PER_HOST = 8
 MAX_IDLE_TOTAL = 64
 MAX_ACTIVE_PER_HOST = 16
@@ -30,6 +33,7 @@ STALE_ERRORS = (http.client.RemoteDisconnected, BrokenPipeError, ConnectionReset
 
 PoolKey = tuple[str, str, int]
 PostResult = tuple["int | None", str, "str | None", bool, float]
+MetaResult = tuple["int | None", str, float, bool]
 
 
 def tls13_context() -> ssl.SSLContext:
@@ -249,12 +253,36 @@ class JsonRpcPool:
         ``"response_too_large"`` or ``"network_error"``; when it is set ``raw_body`` carries the
         exception text instead of a body.
         """
+        return self._post(url, body_bytes, timeout, user_agent, max_body_bytes)[0]
+
+    def post_json_with_meta(
+        self,
+        url: str,
+        body_bytes: bytes,
+        timeout: float = BENCH_TIMEOUT_SECS,
+        user_agent: str = DEFAULT_USER_AGENT,
+        max_body_bytes: int = BENCH_MAX_BODY_BYTES,
+    ) -> MetaResult:
+        """POST ``body_bytes``; return ``(http_status, raw_body, rtt_ms, reused)`` of one logical request.
+
+        ``rtt_ms`` spans the whole request up to the last body byte, including a stale-socket reconnect and retry.
+        Without a complete response ``http_status`` is ``None`` and ``raw_body`` is the ``err_kind`` of ``post_json``,
+        so a truncated or over-cap body can never pass as an answer. ``reused`` is ``True`` only when an already
+        established connection served the request (a reconnect reports ``False``).
+        """
+        (status, raw, err_kind, _timed_out, rtt), reused = self._post(url, body_bytes, timeout, user_agent, max_body_bytes)
+        return (status, raw, rtt, reused) if err_kind is None else (None, err_kind, rtt, reused)
+
+    def _post(
+        self, url: str, body_bytes: bytes, timeout: float, user_agent: str, max_body_bytes: int,
+    ) -> tuple[PostResult, bool]:
+        """One logical request: ``t0`` is set once and never reset, so every retry stays inside the measured latency."""
         t0 = time.monotonic()
         deadline = t0 + max(0.001, float(timeout))
         try:
             key, path = _split(url)
         except ValueError:
-            return None, "invalid_url", "network_error", False, _elapsed_ms(t0)
+            return (None, "invalid_url", "network_error", False, _elapsed_ms(t0)), False
         headers = {
             "Content-Type": "application/json", "Accept": "application/json",
             "User-Agent": user_agent, "Connection": "keep-alive",
@@ -262,12 +290,12 @@ class JsonRpcPool:
         try:
             gen = self._acquire_slot(key, deadline)
         except TimeoutError:
-            return None, "timed out", "timeout", True, _elapsed_ms(t0)
+            return (None, "timed out", "timeout", True, _elapsed_ms(t0)), False
         try:
             for attempt in (0, 1):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
-                    return None, "timed out", "timeout", True, _elapsed_ms(t0)
+                    return (None, "timed out", "timeout", True, _elapsed_ms(t0)), False
                 conn, reused = self._acquire(key, rem, fresh=attempt > 0)
                 try:
                     status, data, reusable, too_large = self._roundtrip(
@@ -276,27 +304,30 @@ class JsonRpcPool:
                 except STALE_ERRORS as exc:
                     conn.close()
                     if reused and attempt == 0 and (deadline - time.monotonic()) > 0:
-                        t0 = time.monotonic()  # the stale attempt is connection churn, not endpoint latency
                         continue
-                    return None, str(exc), "network_error", False, _elapsed_ms(t0)
+                    return (None, str(exc), "network_error", False, _elapsed_ms(t0)), reused
                 except TimeoutError:
                     conn.close()
-                    return None, "timed out", "timeout", True, _elapsed_ms(t0)
+                    return (None, "timed out", "timeout", True, _elapsed_ms(t0)), reused
                 except ssl.SSLError as exc:
                     conn.close()
-                    return None, str(exc), "tls_policy", False, _elapsed_ms(t0)
+                    return (None, str(exc), "tls_policy", False, _elapsed_ms(t0)), reused
                 except (OSError, ValueError, http.client.HTTPException) as exc:
                     conn.close()
-                    return None, str(exc), "network_error", False, _elapsed_ms(t0)
-                latency = _elapsed_ms(t0)
+                    return (None, str(exc), "network_error", False, _elapsed_ms(t0)), reused
+                now = time.monotonic()
+                latency = (now - t0) * 1000.0  # full body read and size-checked; decoding / JSON parsing is never timed
+                if now > deadline:  # socket timeouts restart on every byte: a trickled chunk tail / trailer can outlive them
+                    conn.close()
+                    return (None, "timed out", "timeout", True, latency), reused
                 if too_large:
                     conn.close()
-                    return status, "", "response_too_large", False, latency
+                    return (status, "", "response_too_large", False, latency), reused
                 if reusable:
                     self._release(key, conn, generation=gen)
                 else:
                     conn.close()
-                return status, data.decode("utf-8", errors="replace"), None, False, latency
+                return (status, data.decode("utf-8", errors="replace"), None, False, latency), reused
         finally:
             self._release_slot(key)
         raise AssertionError("unreachable")  # pragma: no cover
@@ -304,6 +335,10 @@ class JsonRpcPool:
     def idle_count(self) -> int:
         with self._lock:
             return sum(len(q) for q in self._idle.values())
+
+    def dedicated(self) -> JsonRpcPool:
+        """Private single-connection pool sharing this pool's TLS context: no other thread can take its warm socket."""
+        return JsonRpcPool(max_idle_per_host=1, ssl_context=self._ctx)
 
     def close_all(self) -> None:
         with self._lock:

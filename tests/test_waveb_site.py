@@ -46,12 +46,16 @@ def _cfg() -> dict:
 def _snapshot(tier: str = "public") -> dict:
     base = {"Alpha Node": 100.0, "Beta Mesh": 100.0, "Gamma Grid": 150.0, "Delta Demo": 20.0}
     matrix = {c: {**{p: b + i for p, b in base.items()}, "Zeta Down": None} for i, c in enumerate(HUBS)}
-    race = [{"block": 100 + i, "leader": "Delta Demo",
+    race = [{"block": 100 + i, "leader": "Delta Demo", "region_id": "r0",
              "deltas_ms": {"Alpha Node": 200.0, "Beta Mesh": 200.0, "Delta Demo": 0.0}} for i in range(3)]
+    tail = {"samples": 40, "success_rate": 1.0, "error_rate": 0.0, "p95_ms": 160.0, "region_p95_ms": {"r0": 130.0},
+            "tail_source": "exact_pooled_samples"}
     return {
         "tier": tier, "timestamp_utc": "2026-12-18T00:00:00Z", "collection_mode": "probe_fleet_aggregate",
         "observed_at": "2026-12-18T00:00:00Z", "window_hours": 24,
         "competitor_8hub_post_p50_ms": matrix, "freshness_race_eu": {"eth_mainnet_samples": race},
+        "reliability_24h": {"Alpha Node": tail, "Beta Mesh": tail, "Zeta Down": {
+            "samples": 8, "request_attempts": 32, "request_successes": 0, "success_rate": 0.0, "error_rate": 1.0}},
         "real_workload": {"deep_archive": {
             "Alpha Node": {"success_pct": 100.0, "oldest_block": 1, "supported_depths": 0, "total_depths": 3,
                            "inconclusive_depths": 2, "unverified_depths": 1,
@@ -140,6 +144,26 @@ class TestEndpointKind(unittest.TestCase):
         self.assertEqual(rows["Eta Quiet"]["measurement_status"], "not_measured")
         self.assertIsNone(rows["Zeta Down"]["rank"])
         self.assertEqual(rows["Zeta Down"]["sample_n"], 0)
+
+    def test_null_cells_without_a_real_attempt_are_unmeasured(self) -> None:
+        for counts in ({}, {"request_attempts": 0, "request_successes": 0}, {"request_attempts": None, "request_successes": None}):
+            for extra in ({}, {"method_reliability": {}}, {"method_reliability": {"Zeta Down": {}}}):
+                with self.subTest(counts=counts, extra=extra):
+                    doc = {**_snapshot(), "post_p50_ms": {"eu_vantage": {"Zeta Down": {"eth_call": None}}}, **extra}
+                    doc["reliability_24h"]["Zeta Down"] = {"samples": 8, **counts}
+                    row = _rows(_lb(doc=doc))["Zeta Down"]
+                    self.assertEqual((row["measurement_status"], row["coverage"], row["rank"]), ("not_measured", 0.0, None))
+                    self.assertEqual((row["scores"]["latency"], row["scores"]["consistency"]), (None, None))
+
+    def test_supplied_method_reliability_is_never_replaced_by_p50_cells(self) -> None:
+        post = {"eu_vantage": {"Alpha Node": {"eth_call": 9.0, "eth_getLogs": None}, "Zeta Down": {"eth_call": None}}}
+        for method_rel in ({}, {"Beta Mesh": {"eth_call": 1.0}}, {"Alpha Node": {}}, {"Alpha Node": {"eth_call": None}}):
+            with self.subTest(method_rel=method_rel):
+                self.assertEqual(leaderboard._method_stats(post, "Alpha Node", method_rel), ({"eth_call": 9.0}, None))
+        self.assertEqual(leaderboard._method_stats(post, "Alpha Node", {"Alpha Node": {"eth_call": 0.0}})[1], {"eth_call": 0.0},
+                         "a measured 0% stays 0%")
+        self.assertEqual(leaderboard._method_stats(post, "Alpha Node")[1], 0.5, "section absent: share of answered cells")
+        self.assertIsNone(leaderboard._method_stats(post, "Zeta Down")[1])
 
 
 class TestRealWorkloadAndProvenance(unittest.TestCase):
@@ -293,6 +317,15 @@ class TestBuildSite(unittest.TestCase):
         self.assertIsNotNone(site_gen.sanitize_evidence_line(line, "public", set()))
         with mock.patch.object(sanitizer, "sanitize_record", side_effect=lambda rec: rec):
             self.assertIsNone(site_gen.sanitize_evidence_line(line, "public", set()))
+
+    def test_evidence_keeps_every_request_level_field(self) -> None:
+        for warmup_ok, reused in ((True, 2), (False, 0)):
+            fields = {"raw_samples_ms": [20.0] * reused, "attempted_count": 4, "success_count": 3, "warmup_ok": warmup_ok,
+                      "reused_count": reused, "transport": "http_pool"}
+            line = json.dumps({"kind": "latency", "tier": "public", "provider": "Alpha Node", "url": "x", **fields})
+            rec = site_gen.sanitize_evidence_line(line, "public", set())
+            self.assertEqual({k: v for k, v in rec.items() if k in fields}, fields)
+            self.assertNotIn("url", rec)
 
 
 if __name__ == "__main__":

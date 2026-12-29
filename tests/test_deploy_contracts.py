@@ -42,8 +42,9 @@ if argv and argv[0].endswith("/collector/probe_daemon.py"):
         fh.write(json.dumps(argv[1:]) + "\\n")
     sys.path.insert(0, os.path.dirname(argv[0]))
     import probe_daemon as d
-    d._default_bench = lambda url, body, n: {{"ok": True, "warm_ttfb": {{"count": n, "p50": 9.0, "p95": 11.0,
-                                                                        "max": 12.0}}, "http_codes": {{"200": n}}}}
+    d._default_bench = lambda url, body, n: {{
+        "ok": True, "raw_samples_ms": [9.0] * n, "attempted_count": 1 + n, "success_count": 1 + n, "warmup_ok": True,
+        "reused_count": n, "transport": "http_pool", "http_codes": {{"200": 1 + n}}}}
     d._rpc_post = lambda url, method, params, timeout=20.0: (
         (True, "0x10", None, 5.0) if method == "eth_blockNumber" else (True, "0x0", None, 7.0))
     d.read_ntp_offset_ms = lambda runner=None: 0.25

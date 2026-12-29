@@ -131,7 +131,7 @@ def verify_curl(url: str) -> str:
     """Copy-paste reproducible command; every argument is ``shlex.quote``d so no URL can break out of the shell word."""
     if not _valid_public_url(url):
         return ""
-    return " ".join(["curl -sS -w", shlex.quote(" ttfb=%{time_starttransfer}s\\n"), "-H",
+    return " ".join(["curl -sS -w", shlex.quote(sc.VERIFY_WRITE_OUT), "-H",
                      shlex.quote("Content-Type: application/json"), "-d", shlex.quote(VERIFY_BODY),
                      shlex.quote(url.strip())])
 
@@ -165,9 +165,10 @@ def _int(v: Any) -> int | None:
 
 
 def _hub_stats(vals: list[float]) -> dict[str, float | None]:
-    return dict.fromkeys(("global_hub_p50_ms", "global_hub_avg_ms", "global_hub_p95_ms", "best_hub_ms", "worst_hub_ms")) \
+    """Spread of the per-hub P50s; a request-level tail is ``request_p95_ms``, never a quantile of these."""
+    return dict.fromkeys(("global_hub_p50_ms", "global_hub_avg_ms", "best_hub_ms", "worst_hub_ms")) \
         if not vals else {"global_hub_p50_ms": round(float(statistics.median(vals)), 1), "global_hub_avg_ms": round(sum(vals) / len(vals), 1),
-            "global_hub_p95_ms": round(_p95(vals), 1), "best_hub_ms": round(min(vals), 1), "worst_hub_ms": round(max(vals), 1)}
+            "best_hub_ms": round(min(vals), 1), "worst_hub_ms": round(max(vals), 1)}
 
 
 def guard_deep_archive(entry: dict[str, Any]) -> dict[str, Any]:
@@ -314,6 +315,7 @@ def normalize_reliability(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "error_rate": _num(r.get("error_rate")), "jitter_ratio": _num(r.get("jitter_ratio", r.get("jitter_p99_p50"))),
             "p95_ms": _num(r.get("p95_ms")), "p99_ms": _num(r.get("p99_ms")),
             "tail_source": r.get("tail_source"), "region_p95_ms": rp95,
+            "request_attempts": _int(r.get("request_attempts")), "request_successes": _int(r.get("request_successes")),
             "ws_disconnects_per_hour": _num(r.get("ws_disconnects_per_hour")), "samples": r.get("samples")}
     return out
 
@@ -323,9 +325,12 @@ def _p95(vals: list[float]) -> float:
     return s[max(0, math.ceil(0.95 * len(s)) - 1)]
 
 
-def _race_deltas(doc: dict[str, Any]) -> dict[str, list[float]]:
+def _race_deltas(race_doc: dict[str, Any], region: str | None = None) -> dict[str, list[float]]:
+    """Head deltas per provider, optionally only of the races run in probe region ``region``."""
     out: dict[str, list[float]] = {}
-    for s in (doc.get("freshness_race_eu") or {}).get("eth_mainnet_samples") or []:
+    for s in race_doc.get("eth_mainnet_samples") or []:
+        if region is not None and str(s.get("region_id")) != region:
+            continue
         valid = [(str(k), float(v)) for k, v in (s.get("deltas_ms") or {}).items()
                  if _num(v) is not None and float(v) >= 0.0]
         if len(valid) < 2:
@@ -337,20 +342,22 @@ def _race_deltas(doc: dict[str, Any]) -> dict[str, list[float]]:
 
 def _method_stats(post_all: dict[str, Any], prov: str,
                   method_rel: dict[str, Any] | None = None) -> tuple[dict[str, float], dict[str, float] | float | None]:
+    """Per-method P50 and success rates. A supplied ``method_rel`` (even empty) is authoritative: a provider without a
+    rate in it is unmeasured. Only a snapshot without that section falls back to the share of non-null P50 cells, and
+    all-null cells prove nothing (failed and never sent look the same), so they never fabricate a 0% rate."""
     by_method = {k: float(v) for k, v in ((post_all.get("eu_vantage") or {}).get(prov) or {}).items() if _num(v) is not None}
     if not by_method:
         for vantage in post_all.values():
             by_method = {k: float(v) for k, v in ((vantage or {}).get(prov) or {}).items() if _num(v) is not None}
             if by_method:
                 break
-    explicit = (method_rel or {}).get(prov) if isinstance(method_rel, dict) else None
-    if isinstance(explicit, dict) and explicit:
-        rates = {str(m): float(v) for m, v in explicit.items() if _num(v) is not None}
-        if rates:
-            return by_method, rates
+    if method_rel is not None:
+        explicit = method_rel.get(prov)
+        rates = {str(m): float(v) for m, v in explicit.items() if _num(v) is not None} if isinstance(explicit, dict) else {}
+        return by_method, rates or None
     cells = [v for vantage in post_all.values() for v in ((vantage or {}).get(prov) or {}).values()]
-    rate = sum(1 for v in cells if _num(v) is not None) / len(cells) if cells else None
-    return by_method, rate
+    answered = sum(1 for v in cells if _num(v) is not None)
+    return by_method, answered / len(cells) if answered else None
 
 
 def excluded_public_providers(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -438,7 +445,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
     reliability = _drop(normalize_reliability(doc), ex)
     prices = _drop(pricing_usd_per_1m_cu(doc, cfg, workloads), ex)
     race_doc = _drop_race(doc.get("freshness_race_eu") or {}, ex)
-    race, prov = _race_deltas({"freshness_race_eu": race_doc}), _provenance(doc)
+    race, prov = _race_deltas(race_doc), _provenance(doc)
     slugs = {str(p["name"]): str(p["slug"]) for p in cfg.get("providers") or [] if p.get("name") and p.get("slug")}
     docs = {str(p["name"]): docs_url(p) for p in cfg.get("providers") or [] if p.get("name")}
     pricing_urls = {str(p["name"]): pricing_url(p) for p in cfg.get("providers") or [] if p.get("name")}
@@ -449,17 +456,19 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
                   and str(p["name"]) not in names]
 
     pricing_by_name, pricing_doc = _pricing_lookup(cfg, workloads)
-    method_rel_all = _drop(doc.get("method_reliability"), ex) if isinstance(doc.get("method_reliability"), dict) else {}
+    method_rel_all = _drop(doc.get("method_reliability"), ex) if isinstance(doc.get("method_reliability"), dict) else None
     fresh_regions = [str(s.get("region_id")) for s in (race_doc.get("eth_mainnet_samples") or []) if s.get("region_id")]
-    primary_fresh_region = max(set(fresh_regions), key=fresh_regions.count) if fresh_regions else None
-    is_agg = doc.get("kind") == "aggregate_snapshot"
+    primary_fresh_region = max(sorted(set(fresh_regions)), key=fresh_regions.count) if fresh_regions else None
+    region_race = _race_deltas(race_doc, primary_fresh_region) if primary_fresh_region else {}
     base_rows: list[dict[str, Any]] = []
     for name in names:
         hubs_ms = {c: (hub_matrix.get(c) or {}).get(name) for c in hub_order}
         vals = [float(v) for v in hubs_ms.values() if _num(v) is not None]
-        probed = any(name in (cells or {}) for cells in hub_matrix.values())
-        lat_miss = scoring.FAILED if probed else None  # probed with zero successes scores 0, unprobed shrinks to prior
         rel = reliability.get(name) or {}
+        # Only real requests without one success score 0. No (known) request, or answers that never came over a reusable
+        # connection, leave latency unmeasured: a null hub cell alone cannot tell these apart.
+        all_failed = not vals and (rel.get("request_attempts") or 0) > 0 and rel.get("request_successes") == 0
+        lat_miss = scoring.FAILED if all_failed else None
         gl = (rw.get("get_logs") or {}).get(name) or {}
         cov = (rw.get("chain_coverage") or {}).get(name)
         method_p50, method_rate = _method_stats(post_all, name, method_rel_all)
@@ -476,14 +485,17 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
         score_cu = raw_cu if (score_mix is None and has_paid and (ver or not pe)) else None
         score_bf = gl.get("backfill_1m_usd")  # strictly $/1M blocks; never substitute $/1M calls
         req_p95 = _num(rel.get("p95_ms"))
-        scoring_p95 = req_p95 if req_p95 is not None else (lat_miss if is_agg else (_p95(vals) if vals else lat_miss))
-        same_reg_p95 = ((rel.get("region_p95_ms") or {}).get(primary_fresh_region)
-                        if primary_fresh_region else None)
+        # Too few pooled samples for a tail is "not measured" (neutral prior), only a provider that never answered failed.
+        scoring_p95 = req_p95 if req_p95 is not None else (None if vals else lat_miss)
+        # Total Data Freshness: head deltas and request P95 of one and the same region, else not measured.
+        reg_deltas = region_race.get(name)
+        same_reg_p95 = (rel.get("region_p95_ms") or {}).get(primary_fresh_region) if reg_deltas else None
+        total_fresh = scoring.compute_total_data_freshness(statistics.median(reg_deltas), same_reg_p95) if reg_deltas else None
         base_rows.append({
             "provider": name, "tier": tier, "slug": slugs.get(name) or sc.slugify_provider(name),
             "docs_url": docs.get(name), "pricing_url": pricing_urls.get(name),
             "endpoint_kind": "product" if public else None,  # demo / none never reach this list on the Public tier
-            "measurement_status": "measured" if vals else ("all_probes_failed" if probed else "not_measured"),
+            "measurement_status": "measured" if vals else ("all_probes_failed" if all_failed else "not_measured"),
             **_hub_stats(vals), "cross_hub_p50_p95_ms": _r(_p95(vals)) if vals else None,
             "request_p95_ms": _r(req_p95),
             "eu_post_blocknum_ms": (post_eu.get(name) or {}).get("eth_blockNumber"),
@@ -498,7 +510,7 @@ def compute_leaderboard(doc: dict[str, Any], cfg: dict[str, Any] | None = None,
             "_metrics": {
                 "provider": name, "latency_p50_ms": float(statistics.median(vals)) if vals else lat_miss,
                 "latency_p95_ms": scoring_p95,
-                "freshness_rpc_p95_ms": same_reg_p95,
+                "freshness_rpc_p95_ms": same_reg_p95, "total_data_freshness_ms": total_fresh,
                 "freshness_deltas_ms": race.get(name) or None, "method_p50_ms": method_p50 or None,
                 "method_success_rate": method_rate, "uptime_pct": rel.get("uptime_pct"),
                 "error_rate": rel.get("error_rate"), "jitter_ratio": rel.get("jitter_ratio"),

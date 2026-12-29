@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 MetricValue = float | Literal["failed", "inconclusive"] | None
 
-METHODOLOGY_VERSION = "2026-12-18.v2"
+METHODOLOGY_VERSION = "2026-12-30.v3"  # v3: exact pooled request quantiles, same-region Total Data Freshness
 NEUTRAL_PRIOR = 50.0  # published constant; never tuned per cohort (no cohort medians, no free-riding)
 MIN_RANK_COVERAGE = 0.60
 FAILED = "failed"  # JSON-safe sentinel: the provider was probed and failed -> the metric scores 0
@@ -127,7 +127,8 @@ def anchor_score(value: float, best: float, worst: float, scale: str = "lin") ->
 
 
 def compute_total_data_freshness(freshness_delta_ms: MetricValue, rpc_p95_ms: MetricValue) -> float | None:
-    """``freshness_delta_ms + rpc_p95_ms`` ("fact happened -> response received"); ``None`` if either is missing."""
+    """``freshness_delta_ms + rpc_p95_ms`` ("fact happened -> response received"); ``None`` if either is missing.
+    Both must come from the same probe region: a head race in one region says nothing about RPC latency in another."""
     fresh, p95 = _num(freshness_delta_ms), _num(rpc_p95_ms)
     if fresh is None or p95 is None:
         return None
@@ -186,9 +187,10 @@ def extract_metrics(m: dict[str, Any]) -> dict[str, Any]:
         fresh = FAILED
     total: Any = _num(m.get("total_data_freshness_ms"))
     if total is None:
-        fresh_rpc_p95 = _num(m.get("freshness_rpc_p95_ms"))
+        # A declared race-region P95 is authoritative even when it is None: never fall back to another population.
+        rpc_p95 = m["freshness_rpc_p95_ms"] if "freshness_rpc_p95_ms" in m else p95
         total = (FAILED if (fresh == FAILED or p95 == FAILED or _failed(m, "total_data_freshness_ms"))
-                 else compute_total_data_freshness(fresh, fresh_rpc_p95 if fresh_rpc_p95 is not None else p95))
+                 else compute_total_data_freshness(fresh, rpc_p95))
     uptime = _num(m.get("uptime_pct"), upper=100.0)
     jitter = _num(m.get("jitter_ratio"))
     p99 = _num(m.get("latency_p99_ms"))

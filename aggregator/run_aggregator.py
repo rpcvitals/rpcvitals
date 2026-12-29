@@ -33,6 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from aggregator import store  # noqa: E402
 from probe_daemon import _redact_obj, contains_secret  # noqa: E402  (collector/ is on sys.path via store)
+from probe_lib import MIN_P95_SAMPLES, MIN_P99_SAMPLES, exact_quantiles, median_sorted  # noqa: E402
 
 DEFAULT_CONFIG = REPO_ROOT / "config" / "providers.example.json"
 SCHEMA_VERSION = 1
@@ -42,11 +43,13 @@ FRESHNESS_SAMPLES_MAX = 20
 TREND_DAYS = 7
 EXIT_BUSY = 75  # EX_TEMPFAIL: another aggregator instance holds the DB lock
 GATE_TIMEOUT_SECS = 300.0
-# Window queries project only the aggregated columns (never the bulky ``raw`` evidence column).
+TAIL_SOURCE = "exact_pooled_samples"
+# Window queries project only the aggregated values (never the bulky ``raw`` evidence column as a whole).
 _LAT_COLS = (
-    "provider, chain, ok, p50_ms, p95_ms, p99_ms, error, city, continent, method, region_id, "
+    "provider, chain, ok, error, city, continent, method, region_id, "
     "json_extract(raw, '$.attempted_count') AS attempted_count, "
-    "json_extract(raw, '$.success_count') AS success_count"
+    "json_extract(raw, '$.success_count') AS success_count, "
+    "json_extract(raw, '$.raw_samples_ms') AS raw_samples_json"
 )
 _FRESH_COLS = "continent, chain, block, leader, deltas_json, region_id, slot_timestamp"
 # ``oldest_block`` has no column of its own: one scalar is extracted from ``raw`` in SQL (the blob never leaves SQLite).
@@ -64,13 +67,7 @@ def _round(val: float | None, nd: int = 1) -> float | None:
 
 def _median(vals: list[float]) -> float | None:
     vals.sort()  # in place: callers pass owned accumulators, so no ``sorted`` copy
-    mid = len(vals) // 2
-    return (_round(vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2.0)) if vals else None
-
-
-def _pct(vals: list[float], pct: float) -> float | None:
-    vals.sort()
-    return _round(vals[max(0, min(len(vals) - 1, math.ceil(pct / 100.0 * len(vals)) - 1))]) if vals else None
+    return _round(median_sorted(vals))
 
 
 def write_text_atomic(path: pathlib.Path, text: str) -> None:
@@ -169,62 +166,66 @@ def _rget(row: Any, key: str, default: Any = None) -> Any:
     return row[key] if key in row.keys() else default
 
 
+def _request_counts(row: Any) -> tuple[int, int]:
+    """``(attempted, successful)`` requests of one batch, ``(0, 0)`` when the row reports none (validated at ingest)."""
+    att, succ = _rget(row, "attempted_count"), _rget(row, "success_count")
+    return (att, succ) if att and succ is not None else (0, 0)
+
+
+def _coverage_status(attempted: int, succeeded: int, warm_samples: int) -> str:
+    """Verdict from real request counts only: nothing sent is ``no_data``, and a provider that answered without one
+    reusable warm connection is ``no_warm_samples`` (its latency is unmeasured), never ``all_failed``."""
+    if warm_samples:
+        return "measured"
+    if not attempted:
+        return "no_data"
+    return "no_warm_samples" if succeeded else "all_failed"
+
+
 def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list[str] | None = None) -> dict[str, Any]:
     """8-hub P50 matrix, EU/APAC per-method POST P50, 24h reliability, multichain matrix, coverage (one tier).
-    Survivor-bias free: an all-failed hub/method is published as ``null`` and every attempt stays in the denominator;
-    P95/P99 come only from request-level per-sample ``p95_ms`` / ``p99_ms``, never from hub P50s."""
+
+    One population per figure: every latency quantile is exact over the pooled individual request samples
+    (``raw_samples_ms``), so batch quantiles are never aggregated again. Everything except ``multichain_matrix`` is
+    ``eth`` only. Survivor-bias free: a partially failed batch keeps its valid samples, all of its attempts stay in the
+    reliability denominator, and an all-failed hub/method is published as ``null``."""
     tree = lambda: defaultdict(lambda: defaultdict(list))  # noqa: E731 - no per-row default allocations
     hub_vals: dict[str, dict[str, list[float]]] = tree()
     vantage_vals: dict[str, dict[str, dict[str, list[float]]]] = {"eu_vantage": tree(), "apac_vantage": tree(), "na_vantage": tree()}
     chain_vals: dict[str, dict[str, list[float]]] = tree()
+    region_vals: dict[str, dict[str, list[float]]] = tree()
     method_counts: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
-    region_p95: dict[str, dict[str, list[float]]] = tree()
     rel: dict[str, dict[str, Any]] = {}
-    empty: dict[str, Any] = {"total": 0, "ok": 0}
+    empty: dict[str, Any] = {"total": 0, "ok": 0, "attempted": 0, "succeeded": 0, "samples": []}
     allowed = set(configured) if configured is not None else None
     for r in rows:
-        prov, chain, ok, raw_p50, city = r["provider"], r["chain"], bool(r["ok"]), r["p50_ms"], r["city"]
+        prov, chain = r["provider"], r["chain"]
         if allowed is not None and prov not in allowed:
             continue
-        bucket = rel.get(prov) or rel.setdefault(prov, {
-            "total": 0, "ok": 0, "req_attempted": 0, "req_ok": 0, "has_req_counts": True,
-            "p50": [], "p95": [], "p99": [], "errors": {},
-        })
+        samples = store.request_samples(_rget(r, "raw_samples_json"))
+        if samples:
+            chain_vals[chain][prov] += samples
+        if chain != "eth":
+            continue  # other chains never enter the main ranking population
+        bucket = rel.setdefault(prov, {"total": 0, "ok": 0, "attempted": 0, "succeeded": 0, "samples": [], "errors": {}})
+        ok, method, (att, succ) = bool(r["ok"]), r["method"], _request_counts(r)
         bucket["total"] += 1
-        att, succ = _rget(r, "attempted_count"), _rget(r, "success_count")
-        if (isinstance(att, int) and not isinstance(att, bool) and att > 0
-                and isinstance(succ, int) and not isinstance(succ, bool) and 0 <= succ <= att):
-            bucket["req_attempted"] += att
-            bucket["req_ok"] += succ
-        else:
-            bucket["has_req_counts"] = False
-        hub = str(city) if chain == "eth" and city else None
-        method = r["method"]
-        if hub:
-            hub_vals[hub][prov]  # noqa: B018 - registers the attempt: an all-failed hub publishes null
+        bucket["ok"] += ok
+        bucket["attempted"] += att
+        bucket["succeeded"] += succ
+        bucket["samples"] += samples
+        method_counts[prov][method][0] += att
+        method_counts[prov][method][1] += succ
+        if not ok or not samples:
+            err = str(r["error"] or ("no_warm_samples" if ok else "unknown")).split(":")[0][:40]
+            bucket["errors"][err] = bucket["errors"].get(err, 0) + 1
+        if rid := _rget(r, "region_id"):
+            region_vals[prov][str(rid)] += samples
+        if r["city"]:  # extending with nothing still registers the attempt: an all-failed hub/method publishes null
+            hub_vals[str(r["city"])][prov] += samples
             cont = r["continent"]
             vantage = "eu_vantage" if cont == EU_CONTINENT else ("apac_vantage" if cont in APAC_CONTINENTS else "na_vantage")
-            vantage_vals[vantage][prov][method]  # noqa: B018 - registers failed method in denominator
-            method_counts[prov][method][0] += 1
-        if not ok or raw_p50 is None:
-            err = str(r["error"] or ("missing_p50" if ok else "unknown")).split(":")[0][:40]
-            bucket["errors"][err] = bucket["errors"].get(err, 0) + 1
-            continue
-        bucket["ok"] += 1
-        p50 = float(raw_p50)
-        bucket["p50"].append(p50)
-        chain_vals[chain][prov].append(p50)
-        for q in ("p95", "p99"):
-            if r[f"{q}_ms"] is not None:
-                bucket[q].append(float(r[f"{q}_ms"]))
-        if not hub:
-            continue
-        hub_vals[hub][prov].append(p50)
-        vantage_vals[vantage][prov][method].append(p50)
-        method_counts[prov][method][1] += 1
-        rid = _rget(r, "region_id")
-        if rid and r["p95_ms"] is not None:
-            region_p95[prov][str(rid)].append(float(r["p95_ms"]))
+            vantage_vals[vantage][prov][method] += samples
 
     ordered = hubs + sorted(c for c in hub_vals if c not in hubs)
     hub_matrix = {c: {p: _median(v) for p, v in sorted(hub_vals[c].items())} for c in ordered if c in hub_vals}
@@ -236,27 +237,26 @@ def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list
     }
     reliability: dict[str, Any] = {}
     for prov, b in sorted(rel.items()):
-        p50, p95, p99 = _median(b["p50"]), _median(b["p95"]), _pct(b["p99"], 99.0)
-        use_req = b["has_req_counts"] and b["req_attempted"] > 0
-        denom = b["req_attempted"] if use_req else b["total"]
-        numer = b["req_ok"] if use_req else b["ok"]
-        sr = _round(numer / denom, 4) if denom else None
+        p50, p95, p99 = exact_quantiles(b["samples"])
+        region_p95 = {rid: exact_quantiles(vs)[1] for rid, vs in sorted(region_vals[prov].items())}
+        denom, numer = b["attempted"], b["succeeded"]
         reliability[prov] = {
             "samples": b["total"],
-            "request_attempts": b["req_attempted"] if use_req else None,
-            "request_successes": b["req_ok"] if use_req else None,
-            "success_rate": sr,
+            "pooled_samples": len(b["samples"]),
+            "request_attempts": denom,
+            "request_successes": numer,
+            "success_rate": _round(numer / denom, 4) if denom else None,
             "error_rate": _round(1 - numer / denom, 4) if denom else None,
             "p50_ms": p50, "p95_ms": p95, "p99_ms": p99,
-            "region_p95_ms": {rid: _median(vs) for rid, vs in sorted(region_p95.get(prov, {}).items()) if vs},
-            "tail_source": "request_samples" if (p95 is not None or p99 is not None) else None,
+            "region_p95_ms": {rid: v for rid, v in region_p95.items() if v is not None},
+            "tail_source": TAIL_SOURCE if p95 is not None else None,
             "jitter_p99_p50": _round(p99 / p50, 2) if (p50 and p99 is not None) else None,
             "error_breakdown": dict(sorted(b["errors"].items())),
         }
     multichain = {ch: {p: _median(v) for p, v in sorted(pv.items())} for ch, pv in sorted(chain_vals.items())}
-    # Every configured provider with its true denominator: ``measured`` / ``all_failed`` / ``no_data``.
+    # Every configured provider with its true denominator: ``measured`` / ``no_warm_samples`` / ``all_failed`` / ``no_data``.
     coverage = {p: {"records": b["total"], "ok_records": b["ok"],
-                    "status": "no_data" if not b["total"] else ("measured" if b["ok"] else "all_failed")}
+                    "status": _coverage_status(b["attempted"], b["succeeded"], len(b["samples"]))}
                 for p in (configured if configured is not None else sorted(rel)) for b in (rel.get(p) or empty,)}
     return {"competitor_8hub_post_p50_ms": hub_matrix, "post_p50_ms": post, "method_reliability": method_rel,
             "reliability_24h": reliability, "multichain_matrix": multichain, "providers_coverage": coverage}
@@ -394,12 +394,19 @@ def build_tier_snapshot(conn: sqlite3.Connection, cfg: dict[str, Any], tier: str
         "probe_stale_secs": stale_secs,
         "window_hours": window_hours,
         "methodology": {
-            "latency": "Median of warm real JSON-RPC POST P50 per hub (result present, no error); never OPTIONS.",
+            "latency": "Full-response time of real JSON-RPC POSTs on a warm keep-alive connection (HTTP 200, result present, "
+                       "no error; never OPTIONS). Every P50 is the exact median of the pooled individual request samples "
+                       "(raw_samples_ms) of that hub, method or chain, never a median of batch medians.",
             "tier_policy": "strict_public_paid_separation",
-            "reliability_p99": "P99 over per-sample P99 values: an upper-tail indicator, not a pooled P99.",
-            "tail_latency": "p95_ms = median of request-level per-sample P95; P95/P99 are null without request "
-                            "samples and never derived from hub P50s.",
-            "coverage": "Every configured provider is listed with its true record denominator, including all-failed.",
+            "tail_latency": f"p95_ms / p99_ms are exact nearest-rank quantiles of all pooled Ethereum request samples in the "
+                            f"window: P95 needs n>={MIN_P95_SAMPLES} and P99 n>={MIN_P99_SAMPLES} samples, otherwise null; "
+                            "region_p95_ms applies the same P95 rule per probe region. Never derived from hub P50s.",
+            "reliability": "Successful / attempted requests on Ethereum; each batch attempts 1 warmup + N measured requests and "
+                           "every one of them, a failed warmup included, stays in the denominator.",
+            "chain_scope": "The ranking population is Ethereum only; other chains appear only in multichain_matrix.",
+            "evidence": "evidence/latest.jsonl carries raw_samples_ms, attempted_count, success_count, warmup_ok and "
+                        "reused_count per batch, so every latency quantile and reliability figure can be recomputed from it.",
+            "coverage": "Every configured provider is listed with its true Ethereum record denominator, including all-failed.",
             "probe_policy": "Independent third-party multi-cloud vantage points; zero provider-colocated probes.",
         },
         "sample_counts": {"latency": len(lat), "freshness": len(fresh), "workload": len(wl)},

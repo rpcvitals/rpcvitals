@@ -41,7 +41,9 @@ EVIDENCE_FIELDS = frozenset({
     "schema_version", "kind", "ts_utc", "ts_epoch", "env", "tier", "tiers", "region", "region_id", "city", "country",
     "continent", "cloud_provider", "asn", "daemon_version", "ntp_offset_ms", "round", "provider", "chain", "method",
     "workload", "ok", "latency_ms", "p50_ms", "p95_ms", "p99_ms", "samples", "http_codes", "error", "block",
-    "block_span", "est_1m_backfill_secs", "deltas_ms", "leader", "slot_timestamp", "metric", "value", "redacted", "source"})
+    "block_span", "est_1m_backfill_secs", "deltas_ms", "leader", "slot_timestamp", "metric", "value", "redacted", "source",
+    # Request-level inputs of every published quantile, and the two fields that prove no warmup / cold request is among them.
+    "raw_samples_ms", "attempted_count", "success_count", "warmup_ok", "reused_count", "transport"})
 EVIDENCE_SOURCES = ("probe_raw", "snapshot_reconstruction")
 PREVIOUS_BUILD_MARKERS = ("index.html", "llms.txt")
 # Internal links rewritten to the canonical directory routes / real API paths actually materialized below.

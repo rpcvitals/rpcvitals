@@ -310,8 +310,9 @@ def render_provider_og_png(site_cfg: dict, row: dict) -> bytes:
     if lo is not None and hi is not None:
         cv.text(PAD + 28, 404, f"Score range {_f1(lo)} - {_f1(hi)}", 2, MUTED)
     cv.bar(PAD + 28, 434, 444, 14, None if score is None else score / 100.0, SECONDARY)
-    for j, (label, v) in enumerate((("Global P50", _p50(r)), ("Global P95", _num(r.get("global_hub_p95_ms"))),
-                                    ("Best hub", _num(r.get("best_hub_ms"))))):
+    req_p95 = _num(r.get("request_p95_ms"))  # request-level tail; without one the slowest hub is shown as just that
+    tail = ("Request P95", req_p95) if req_p95 is not None else ("Worst hub", _num(r.get("worst_hub_ms")))
+    for j, (label, v) in enumerate((("Global P50", _p50(r)), tail, ("Best hub", _num(r.get("best_hub_ms"))))):
         cv.text(PAD + 28, 468 + j * 28, f"{label:<11} {_f1(v)} ms", 2, MUTED if j else TEXT)
     cv.panel(596, 124, W - PAD - 596, 428)
     cv.text(624, 146, "6-Dim Breakdown", 3, TEXT)

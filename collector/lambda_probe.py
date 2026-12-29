@@ -14,7 +14,6 @@ import json
 import os
 import pathlib
 import sys
-import time
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -27,55 +26,9 @@ import probe_daemon as daemon  # noqa: E402
 import probe_lib as lib  # noqa: E402
 
 
-def _stdlib_bench(url: str, body: str, count: int, rpc_fn: daemon.RpcFn | None = None) -> dict[str, Any]:
-    """Pure-stdlib Keep-Alive TLS 1.3 warm POST benchmark (1 warmup + ``count`` paced samples).
-
-    Uses the exact same quantile helper (``lib.summarize_samples``) and strict all-warm-succeed
-    semantics as ``lib.run_curl_h2_bench`` so local curl and Lambda measurements are directly comparable."""
-    fn = rpc_fn or daemon._rpc_post
-    try:
-        req = json.loads(body)
-        method, params = str(req["method"]), list(req.get("params") or [])
-    except (ValueError, KeyError, TypeError):
-        return {"ok": False, "error": "invalid_request_body", "polluted": True}
-
-    # Warmup request establishes TLS 1.3 + Keep-Alive socket (excluded from warm_ttfb).
-    w_ok, _w_res, w_err, _w_ms = fn(url, method, params)
-    times: list[float] = []
-    http_codes: dict[str, int] = {}
-    errors: dict[str, int] = {}
-    total = max(2, int(count))
-    for i in range(total):
-        if i > 0:
-            time.sleep(0.35)
-        ok, _res, err, rtt_ms = fn(url, method, params)
-        if ok:
-            times.append(round(rtt_ms, 1))
-            http_codes["200"] = http_codes.get("200", 0) + 1
-        else:
-            kind = str(err or "rpc_failed").split(":")[0][:40]
-            errors[kind] = errors.get(kind, 0) + 1
-            code = "429" if "429" in kind else "err"
-            http_codes[code] = http_codes.get(code, 0) + 1
-    success = len(times)
-    polluted = success < total
-    top_err = max(errors.items(), key=lambda kv: (kv[1], kv[0]))[0] if errors else (None if w_ok else w_err)
-    return {
-        "ok": (not polluted) and success > 0,
-        "polluted": polluted,
-        "jsonrpc_error": top_err if polluted else None,
-        "error": top_err if polluted else None,
-        "error_breakdown": dict(sorted(errors.items())),
-        "http_codes": http_codes,
-        "attempted_count": total,
-        "success_count": success,
-        "failure_count": total - success,
-        "total_count": total,
-        "success_rate": round(success / total, 4),
-        "warmup_ok": bool(w_ok),
-        "transport": "http_pool",
-        "warm_ttfb": lib.summarize_samples(times),
-    }
+def _stdlib_bench(url: str, body: str, count: int, rpc_fn: daemon.BenchRpcFn | None = None) -> dict[str, Any]:
+    """The daemon's own benchmark primitive, so Lambda and local measurements are the same code path."""
+    return daemon.run_http_pool_bench(url, body, count, rpc_fn=rpc_fn)
 
 
 def _header(event: dict[str, Any], name: str) -> str:

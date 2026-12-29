@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Third-party multi-cloud RPCVitals probe daemon (Python 3 stdlib + system curl).
+"""Third-party multi-cloud RPCVitals probe daemon (Python 3 stdlib only).
 
 One daemon per third-party cloud probe region. Every ``--interval-secs``: a heartbeat (cloud / ASN / NTP drift),
-real JSON-RPC POST latency samples and a head-freshness race per configured provider of the selected tier(s); every
+real JSON-RPC POST latency samples (``run_http_pool_bench``, the one benchmark shared with the Lambda probes) and a
+head-freshness race per configured provider of the selected tier(s); every
 ``--workload-every`` rounds: Real-Workload samples (Deep Archive read + 1,000-block ``eth_getLogs``) whose targets come
 from the ``config/workloads.json`` SSOT (``--workloads``), identical for every provider. Records are redacted before
 they touch disk/network, written atomically as ``.jsonl`` (``--sink-dir``) and/or pushed over TLS 1.3 (``--sink-url``).
@@ -52,6 +53,8 @@ DEFAULT_WORKLOADS_PATH = SCRIPT_DIR.parent / "config" / "workloads.json"
 WORKLOAD_ADDRESS = "0x00000000219ab540356cbb839cbe05303d7705fa"
 DEEP_ARCHIVE_BLOCK = hex(1_000_000)
 MAX_RPC_RESP_BYTES = 8 * 1024 * 1024
+BENCH_PACE_SECS = 0.35
+BENCH_TRANSPORT = "http_pool"
 REGION_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,31}")
 TOKEN_ENV_RE = re.compile(r"RPCVITALS_[A-Z0-9_]*TOKEN")
 # One flaky connection (truncated body, read timeout, reset) is a failed sample, never a lost round.
@@ -59,6 +62,8 @@ _TRANSPORT_ERRORS = (http.client.IncompleteRead, http.client.HTTPException, Time
 _HEX_RE = re.compile(r"0x[0-9a-fA-F]{1,64}")
 RpcResult = tuple[bool, Any, "str | None", float]  # (ok, result, error, rtt_ms)
 RpcFn = Callable[[str, str, list[Any]], RpcResult]
+RpcVerdict = tuple[bool, Any, "str | None"]  # (ok, result, error)
+BenchRpcFn = Callable[[str, str, Any], "tuple[Any, ...]"]  # RpcResult, optionally followed by ``reused``
 
 _SECRET_KEY_RE = re.compile(r"(?i)(api[_-]?key|apikey|token|secret|password|passwd|authorization|auth|bearer|private[_-]?key)")
 # Defence in depth behind the shared sanitizer: header-shaped secrets first, then URL/token shapes.
@@ -160,13 +165,25 @@ def _scrub_error(err: Any, urls: list[str]) -> str | None:
     return _redact_str(_ext_sanitizer.sanitize_text(text))[:160]
 
 
+def _http_endpoint_ok(url: str) -> bool:
+    """https only (loopback http for offline tests); anything else is never probed."""
+    return lib.endpoint_transport_ok(url) and urllib.parse.urlsplit(url).scheme in ("http", "https")
+
+
+def _response_verdict(status: int, raw: str) -> RpcVerdict:
+    """NR-07 success rule of every probe: exactly HTTP 200 (no other 2xx) carrying a valid JSON-RPC result."""
+    if status != 200:
+        return False, None, f"http_{status}"
+    ok, result, err = lib.parse_and_validate_jsonrpc(raw)
+    return ok, result, err
+
+
 def _rpc_post(url: str, method: str, params: list[Any], timeout: float = 20.0) -> RpcResult:
     """One real JSON-RPC POST with NR-07 validation (``"result": null`` fails). Transport policy: https only (loopback http for
     offline tests), TLS 1.3, no env proxies, 3xx never followed; bounded Keep-Alive pool with 64 KiB streaming reads."""
     t0 = time.monotonic()
     try:
-        parts = urllib.parse.urlsplit(url)  # scheme already lower-cased by urlsplit
-        if not lib.endpoint_transport_ok(url) or parts.scheme not in ("http", "https"):
+        if not _http_endpoint_ok(url):
             return False, None, "plaintext_endpoint_forbidden", 0.0
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
         status, raw, err_kind, _timed_out, rtt = http_pool.get_default_pool().post_json(
@@ -178,12 +195,7 @@ def _rpc_post(url: str, method: str, params: list[Any], timeout: float = 20.0) -
         return False, None, "response_too_large", rtt
     if err_kind is not None or status is None:
         return False, None, f"transport:{err_kind or 'unknown'}", rtt
-    if not 200 <= status < 300:
-        return False, None, f"http_{status}", rtt
-    ok, result, err = lib.parse_and_validate_jsonrpc(raw)
-    if not ok:
-        return False, None, err, rtt
-    return True, result, None, rtt
+    return (*_response_verdict(status, raw), rtt)
 
 
 def _safe_rpc(rpc_fn: RpcFn, url: str, method: str, params: list[Any]) -> RpcResult:
@@ -280,8 +292,95 @@ class ProbeContext:
         return rec
 
 
+def _bench_http_code(ok: bool, err: str | None) -> str:
+    """HTTP code of one benched request; ``000`` = no complete response, a JSON-RPC level failure was still a 200."""
+    code = re.fullmatch(r"http_(\d{3})", err or "")
+    if code:
+        return code.group(1)
+    return "000" if not ok and (err or "").startswith(("transport:", "response_too_large")) else "200"
+
+
+def run_http_pool_bench(url: str, body: str, count: int, rpc_fn: BenchRpcFn | None = None) -> dict[str, Any]:
+    """The one ranked latency benchmark (local daemon and Lambda): 1 warmup + ``N = max(2, count)`` paced requests.
+
+    Reliability counts all ``1 + N`` requests, so a failed warmup is an error like any other. ``raw_samples_ms`` holds
+    the full-response time of every measured request that succeeded on the warm connection (``reused_count``, so it never
+    exceeds ``success_count``): a failed neighbour never discards it, and a measured request that was not served by the
+    warm connection only counts in ``reconnected_count``. The connection is private
+    to this call, so parallel benches of one host cannot take each other's warm socket. An injected ``rpc_fn`` may
+    append ``reused`` to its result (assumed ``True`` when absent)."""
+    try:
+        req = json.loads(body)
+        method, params = str(req["method"]), req.get("params") or []
+        refused = None if rpc_fn is not None or _http_endpoint_ok(url) else "plaintext_endpoint_forbidden"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        refused = "invalid_request_body"
+    if refused:  # nothing was sent: no attempt enters the reliability denominator
+        return {"ok": False, "polluted": True, "error": refused, "attempted_count": 0, "success_count": 0,
+                "raw_samples_ms": [], "transport": BENCH_TRANSPORT}
+    payload, pool = body.encode("utf-8"), http_pool.get_default_pool().dedicated()
+
+    def _send() -> tuple[bool, str | None, float, bool]:
+        t0 = time.monotonic()
+        try:
+            if rpc_fn is not None:
+                ok, _res, err, rtt, *meta = rpc_fn(url, method, params)
+                return bool(ok), err, float(rtt), bool(meta[0]) if meta else True
+            status, raw, rtt, reused = pool.post_json_with_meta(url, payload, user_agent=lib.USER_AGENT)
+        except _TRANSPORT_ERRORS as exc:
+            return False, f"transport:{type(exc).__name__}", (time.monotonic() - t0) * 1000.0, False
+        if status is None:
+            return False, raw if raw == "response_too_large" else f"transport:{raw}", rtt, reused
+        ok, _res, err = _response_verdict(status, raw)
+        return ok, err, rtt, reused
+
+    measured = max(2, int(count))
+    raw_samples: list[float] = []
+    http_codes: dict[str, int] = {}
+    errors: dict[str, int] = {}
+    success = reused_count = reconnected_count = 0
+    warmup_ok = False
+    try:
+        for i in range(1 + measured):
+            if i > 1:
+                time.sleep(BENCH_PACE_SECS)
+            ok, err, rtt_ms, reused = _send()
+            code = _bench_http_code(ok, err)
+            http_codes[code] = http_codes.get(code, 0) + 1
+            success += ok
+            if not ok:
+                kind = str(err or "rpc_failed")[:60]
+                errors[kind] = errors.get(kind, 0) + 1
+            if i == 0:
+                warmup_ok = ok
+                continue
+            reconnected_count += not reused
+            if ok and reused:
+                reused_count += 1
+                raw_samples.append(round(rtt_ms, 1))
+    finally:
+        pool.close_all()
+    attempted = 1 + measured
+    return {
+        "ok": success == attempted,
+        "polluted": success < attempted,
+        "error": max(errors.items(), key=lambda kv: (kv[1], kv[0]))[0] if errors else None,
+        "error_breakdown": dict(sorted(errors.items())),
+        "http_codes": http_codes,
+        "attempted_count": attempted,
+        "success_count": success,
+        "failure_count": attempted - success,
+        "success_rate": round(success / attempted, 4),
+        "warmup_ok": warmup_ok,
+        "reused_count": reused_count,
+        "reconnected_count": reconnected_count,
+        "raw_samples_ms": raw_samples,
+        "transport": BENCH_TRANSPORT,
+    }
+
+
 def _default_bench(url: str, body: str, count: int) -> dict[str, Any]:
-    return lib.run_curl_h2_bench(url, "POST", body, count=count)
+    return run_http_pool_bench(url, body, count)
 
 
 def probe_latency(
@@ -296,21 +395,17 @@ def probe_latency(
             res = bench_fn(url, m_body, samples)
         except Exception as exc:  # noqa: BLE001 - one provider must never kill the round
             res = {"ok": False, "error": f"bench_exception:{type(exc).__name__}"}
-        warm = res.get("warm_ttfb") or {}
+        raw = [float(v) for v in res.get("raw_samples_ms") or []]
+        p50, p95, p99 = lib.exact_quantiles(raw)  # this batch only; published quantiles are pooled by the aggregator
         rec = ctx.base("latency", tier, ts)
         rec.update({
             "provider": name, "chain": chain, "method": m_name, "ok": bool(res.get("ok")),
-            "p50_ms": warm.get("p50"), "p95_ms": warm.get("p95"), "p99_ms": warm.get("max"),
-            "samples": int(warm.get("count") or 0), "http_codes": res.get("http_codes") or {},
-            "error": _scrub_error(res.get("jsonrpc_error") or res.get("error"), [url]),
+            "p50_ms": p50, "p95_ms": p95, "p99_ms": p99, "samples": len(raw), "raw_samples_ms": raw,
+            "attempted_count": int(res.get("attempted_count") or 0), "success_count": int(res.get("success_count") or 0),
+            "warmup_ok": bool(res.get("warmup_ok")), "reused_count": int(res.get("reused_count") or 0),
+            "transport": res.get("transport"), "http_codes": res.get("http_codes") or {},
+            "error": _scrub_error(res.get("error"), [url]),
         })
-        attempted = res.get("attempted_count") if res.get("attempted_count") is not None else res.get("total_count")
-        if attempted is not None:
-            rec["attempted_count"] = int(attempted)
-        if res.get("success_count") is not None:
-            rec["success_count"] = int(res["success_count"])
-        if res.get("transport"):
-            rec["transport"] = str(res["transport"])
         rec["record_id"] = make_record_id("latency", rec["ts_utc"], ctx.region_id, tier, name, chain, m_name)
         return rec
 
