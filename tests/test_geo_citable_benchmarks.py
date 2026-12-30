@@ -233,9 +233,11 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
     def test_online_hubs_are_counted_from_live_probes_never_from_measurements(self) -> None:
         cfg = leaderboard.load_config(CONFIG)
         pdoc = pricing_model.compute_pricing_catalog(self.lb, cfg=cfg, workloads=leaderboard.load_workloads(CONFIG))
-        hubs = render_ai.hubs_of(self.lb)
-        self.assertEqual(render_ai.measured_hubs_of(self.lb), hubs, "all eight hubs hold a latency of this window")
-        for online in (0, 1, 8):
+        hubs = render_ai.measured_hubs_of(self.lb)
+        m, n = len(hubs), len(cfg["probe_regions"])
+        self.assertEqual(render_ai.hubs_of(self.lb), [r["city"] for r in cfg["probe_regions"]])
+        self.assertTrue(0 < m < n, "the baseline measured only some of the configured hubs, so both counts must stay distinct")
+        for online in (0, 1, n):
             probes = [{**p, "status": "online" if i < online else "stale"} for i, p in enumerate(self.lb["probes_status"])]
             lb = {**self.lb, "probes_status": probes}
             paused = {**lb, "global_ranking": {**lb["global_ranking"], "status": "paused"}}
@@ -243,14 +245,14 @@ class GeoCitableBenchmarksTest(unittest.TestCase):
                 with self.subTest(online=online, status=state["global_ranking"]["status"]):
                     index, stats = render_citable.build_citable_bundle(state, pricing_doc=pdoc)
                     stat = stats["rpc-public-latency-p50"]
-                    self.assertIn(f"8 measured hubs ({', '.join(hubs)}), {online}/8 online hubs", stat["quote"])
+                    self.assertIn(f"{m} measured hubs ({', '.join(hubs)}), {online}/{n} online hubs", stat["quote"])
                     self.assertEqual((stat["value"]["online_hubs"], stat["value"]["total_hubs"], stat["value"]["measured_hubs"]),
-                                     (online, 8, hubs))
+                                     (online, n, hubs))
                     page = render_benchmarks.render_benchmark_html(state, "ws-head-freshness", pdoc, index)
-                    self.assertIn(f"{online}/8 online hubs", page)
-                    if online != 8:
-                        self.assertNotIn("8/8 online hub", page + json.dumps(stat))
-        self.assertEqual(render_ai.hub_scope_text({**self.lb, "hub_matrix_ms": {}, "probes_status": []}), "0 measured hubs, 0/8 online hubs")
+                    self.assertIn(f"{online}/{n} online hubs", page)
+                    if online != n:
+                        self.assertNotIn(f"{n}/{n} online hub", page + json.dumps(stat))
+        self.assertEqual(render_ai.hub_scope_text({**self.lb, "hub_matrix_ms": {}, "probes_status": []}), f"0 measured hubs, 0/{n} online hubs")
 
     def test_citable_monthly_tco_quote_matches_free_included_units_formula(self) -> None:
         for slug in ("rpc-defi-bot-monthly-tco", "rpc-indexer-monthly-tco"):

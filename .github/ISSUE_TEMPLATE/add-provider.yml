@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        RPCVitals benchmarks every provider by the same rules, from the same eight third-party cloud probes.
+        RPCVitals benchmarks every provider by the same rules, from the same multi-region third-party cloud probes.
         Inclusion is never paid for and never ordered by commercial relationships.
         **Never paste API keys here.** Paid-tier test keys go privately to `submit@rpcvitals.com`.
   - type: input

@@ -101,7 +101,7 @@ export function onRequestGet({ request }) {
     name: "rpcvitals-mcp",
     title: "RPCVitals",
     version: VERSION,
-    description: "Read-only MCP endpoint for the independent third-party RPCVitals Web3 RPC benchmark (8 third-party " +
+    description: "Read-only MCP endpoint for the independent third-party RPCVitals Web3 RPC benchmark (multi-region third-party " +
       "cloud hubs, real JSON-RPC POST, strict Public vs Paid tier separation). No API keys are needed or accepted.",
     endpoint: new URL(request.url).pathname,
     homepage: "https://rpcvitals.com",

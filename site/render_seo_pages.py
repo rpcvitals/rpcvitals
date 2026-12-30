@@ -40,7 +40,7 @@ _NR = [("NR-01", "No internal infrastructure or private-repository traces in cod
                  "and method is driven by the public provider configuration and rendered by one uniform rule."),
        ("NR-04", "No selective publishing: release gates are objective (probe precision, tier isolation, reproducible "
                  "commands and redacted evidence), never a provider's position on the board."),
-       ("NR-05", "Production probes run on mainstream third-party public clouds in eight cities and never inside any "
+       ("NR-05", "Production probes run on mainstream third-party public clouds across five continents and never inside any "
                  "benchmarked provider's own facility; Paid and Public tiers stay strictly separated."),
        ("NR-06", "No API keys, tokens or personal data are committed, printed or published; self-verify buttons pass "
                  "commands through a safe data attribute."),
@@ -474,7 +474,7 @@ def render_home_faq_section(lb: dict[str, Any], cfg: dict[str, Any]) -> tuple[st
          f"and chain breadth across both tiers; quote-only and community public-only endpoints shrink to a fixed neutral prior of "
          f"{ai.fmt(sm['prior'])} instead of being renormalised away, a failed metric scores 0, and only providers with at least "
          f"{ai.fmt(ai.num(sm['min_cov']) * 100)}% measured coverage are ranked. {_quorum_rule(lb)}".rstrip()), ("Where do the probes run and what exactly do they measure?",
-         f"The probe network covers {len(hubs) or 8} cities ({', '.join(hubs) or 'eight global hubs'}) on mainstream third-party "
+         f"The probe network covers {len(hubs) or 8} cities ({', '.join(hubs) or 'global hubs'}) on mainstream third-party "
          "public clouds, never inside any benchmarked provider's own facility. Every sample is a real JSON-RPC POST whose body "
          "must be a JSON object with a result and no error; HTTP OPTIONS is never used for ranking. "
          f"Current snapshot mode: {_mode(lb)}."), ("Are Paid and Public endpoints ranked together?",
@@ -575,7 +575,7 @@ def render_methodology_html(lb: dict[str, Any]) -> str:
     probe_rows = [f"<tr><td><strong>{rh.esc(p.get('city'))}</strong></td>" + "".join(
         f"<td class='l'>{rh.esc(p.get(k)) or rh.NA}</td>" for k in ("cloud", "region", "asn", "status")) + "</tr>" for p in probes]
     probe_sec = rh._section( f"2. Probe Network: {len(hubs) or 8}-City Third-Party Cloud",
-        _p(f"Hubs: {rh.esc(', '.join(hubs) or 'eight global cities')}. Every production probe runs on a mainstream third-party "
+        _p(f"Hubs: {rh.esc(', '.join(hubs) or 'global cities')}. Every production probe runs on a mainstream third-party "
            "public cloud and never inside any benchmarked provider's own facility. Cloud, region and ASN are published so anyone "
            "can verify vantage independence, and NTP drift is tracked to bound freshness timing error. Requests are paced at the "
            "same rate for every provider over a warm keep-alive connection and timed until the last response byte. Success "

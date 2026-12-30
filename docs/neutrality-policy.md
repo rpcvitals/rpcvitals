@@ -20,8 +20,13 @@
 - Release gates are anchored strictly on objective engineering criteria: third-party probe precision, Paid/Public tier isolation, reproducible verification commands, and redacted raw evidence — never on any provider's leaderboard rank.
 
 ### `NR-05` Third-Party Cloud Probes & Strict Tier Isolation
-- Production probes target 8 global hubs (`Frankfurt`, `N. Virginia`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) hosted on mainstream third-party public clouds (DigitalOcean, Vultr, Linode, AWS, etc.) and never inside any benchmarked provider's own facility.
-- `config/providers*.json` must declare `probe_regions` (unique `id` and `city`, `>= 8` distinct cities including `Seoul`, a known `continent`), a non-empty `forbidden_clouds` list, and a `tier_policy` object (`isolation`, `public`, `paid`). No `cloud_hint` may match a forbidden cloud or any benchmarked provider. Cloud vendor, region, and ASN are disclosed publicly on `/status/`.
+- Production probes target 19 global hubs on third-party cloud infrastructure and never inside any benchmarked provider's own facility:
+  - Europe (7): `Frankfurt`, `Stockholm`, `London`, `Dublin`, `Paris`, `Falkenstein`, `Helsinki`
+  - North America (5): `N. Virginia`, `Ohio`, `San Jose`, `Oregon`, `Montreal`
+  - Asia (5): `Singapore`, `Tokyo`, `Seoul`, `Osaka`, `Mumbai`
+  - Oceania (1): `Sydney`
+  - South America (1): `Sao Paulo`
+- `config/providers*.json` must declare `probe_regions` (unique `id` and `city`, `>= 8` distinct cities including `Seoul`, a known `continent`), a non-empty `forbidden_clouds` list, and a `tier_policy` object (`isolation`, `public`, `paid`). No `cloud_hint` may match a forbidden cloud or any benchmarked provider.
 - `Paid / Production` and `Public / Free` tiers are measured, aggregated, and published on strictly separate tracks.
 
 ### `NR-06` Zero Secrets/PII Leakage & Safe Verification Commands

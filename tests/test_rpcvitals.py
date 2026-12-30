@@ -47,7 +47,7 @@ class TestRpcVitals(unittest.TestCase):
     def test_config_driven_provider_loading(self) -> None:
         cfg = lib.load_provider_config(REPO_ROOT / "config" / "providers.example.json")
         locs = lib.get_probe_locations(cfg)
-        self.assertEqual(len(locs), 8)
+        self.assertEqual(len(locs), len(cfg["probe_regions"]))
         self.assertIn("Seoul", {x["city"] for x in locs})
         pub_eth = lib.get_providers_for_chain(cfg, chain="eth", tier="public")
         names = {n for n, _ in pub_eth}

@@ -56,6 +56,20 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             self.assertIsNone(hb["ntp_offset_ms"])
             self.assertNotIn(tok, r_ok["body"])
 
+    def test_invoker_runs_the_whole_configured_fleet_in_one_wave(self) -> None:
+        rids = [r["id"] for r in leaderboard.load_config()["probe_regions"] if r["cloud_hint"] == "third-party-cloud"]
+        self.assertEqual(len(rids), 17)
+        barrier = threading.Barrier(len(rids))  # breaks unless every region is in flight at the same time
+
+        def meet(rid: str, _url: str, _tok: str, _to: float):
+            barrier.wait(timeout=10)
+            return rid, [{"kind": "heartbeat", "region_id": rid, "ts_utc": "2026-12-30T00:00:00Z"}], None
+
+        with tempfile.TemporaryDirectory() as td:
+            got = invoker.run_all({rid: f"https://{rid}.example/" for rid in rids}, "tok", pathlib.Path(td), invoker=meet)
+            self.assertEqual(got, (len(rids), 0))
+            self.assertEqual(len(list(pathlib.Path(td).glob("*.jsonl"))), len(rids))
+
     def test_invoker_isolates_incomplete_read_and_all_failed_exit_code(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             sink = pathlib.Path(td)
@@ -159,42 +173,47 @@ class TestLambdaProbeAndHonestLabels(unittest.TestCase):
             self.assertEqual(len(files), 1)
             self.assertIn("eu-fra", files[0].name)
 
-    def test_honest_hub_count_headers_for_1_4_and_8_hubs(self) -> None:
+    def test_honest_hub_count_headers_for_1_4_and_all_hubs(self) -> None:
         cfg = leaderboard.load_config()
+        cities = [r["city"] for r in cfg["probe_regions"]]
+        n = len(cities)
         base_doc = json.loads((REPO_ROOT / "data" / "baselines" / "2026-12-18-baseline-v1.json").read_text(encoding="utf-8"))
-        full_lb = leaderboard.compute_leaderboard(base_doc, cfg=cfg)
-        self.assertIn("8-Hub Avg / P50", rh.render_index_html(full_lb))
-        self.assertIn("8-Hub Avg | 8-Hub P50", ai.render_leaderboard_md(full_lb))
+        full_lb = leaderboard.compute_leaderboard(dict(base_doc, competitor_8hub_post_p50_ms={
+            c: {"dRPC": 20.0 + i, "PublicNode": 35.0 + i} for i, c in enumerate(cities)}), cfg=cfg)
+        full_html = rh.render_index_html(full_lb)
+        self.assertIn(f"{n}-Hub Avg / P50", full_html)
+        self.assertNotIn(f"/{n}-Hub", full_html, "a fully measured fleet carries no m/n fraction")
+        self.assertIn(f"{n}-Hub Avg | {n}-Hub P50", ai.render_leaderboard_md(full_lb))
 
-        # 1 measured hub -> honest 1/8-Hub (N. Virginia) P50, no fake "8-Hub" and no duplicated "19.7 / 19.7 ms"
+        # 1 measured hub -> honest 1/n-Hub (N. Virginia) P50, no fake "n-Hub" and no duplicated "19.7 / 19.7 ms"
         one_hub_doc = dict(base_doc, kind="aggregate_snapshot", collection_mode="probe_fleet_aggregate",
                            competitor_8hub_post_p50_ms={"N. Virginia": {"dRPC": 19.7, "PublicNode": 39.5}})
         one_hub_doc["probes_status"] = [
             {"city": "N. Virginia", "status": "online"},
-            *[{"city": c, "status": "stale"} for c in ("Frankfurt", "San Jose", "Singapore", "Tokyo", "Seoul", "Sydney", "Sao Paulo")],
+            *[{"city": c, "status": "stale"} for c in cities if c != "N. Virginia"],
         ]
         one_lb = leaderboard.compute_leaderboard(one_hub_doc, cfg=cfg)
         one_html = rh.render_index_html(one_lb)
-        self.assertIn("1/8-Hub (N. Virginia) P50", one_html)
+        self.assertIn(f"1/{n}-Hub (N. Virginia) P50", one_html)
         self.assertIn("SINGLE-HUB", one_html)
         self.assertNotIn("19.7 / 19.7 ms", one_html)
-        self.assertIn("1/8-Hub Avg | 1/8-Hub P50", ai.render_leaderboard_md(one_lb))
+        self.assertIn(f"1/{n}-Hub Avg | 1/{n}-Hub P50", ai.render_leaderboard_md(one_lb))
 
-        # 4 measured hubs -> honest 4/8-Hub Avg / P50
+        # 4 measured hubs -> honest 4/n-Hub Avg / P50
         four_hub_doc = dict(one_hub_doc, competitor_8hub_post_p50_ms={
             c: {"dRPC": 20.0 + i, "PublicNode": 35.0 + i} for i, c in enumerate(("Frankfurt", "N. Virginia", "Singapore", "Tokyo"))
         })
         four_lb = leaderboard.compute_leaderboard(four_hub_doc, cfg=cfg)
-        self.assertIn("4/8-Hub Avg / P50", rh.render_index_html(four_lb))
-        self.assertIn("4/8-Hub Avg | 4/8-Hub P50", ai.render_leaderboard_md(four_lb))
+        self.assertIn(f"4/{n}-Hub Avg / P50", rh.render_index_html(four_lb))
+        self.assertIn(f"4/{n}-Hub Avg | 4/{n}-Hub P50", ai.render_leaderboard_md(four_lb))
 
-        # 0 measured hubs -> never mislabel as "8-Hub Avg / P50"
+        # 0 measured hubs -> never mislabel as "n-Hub Avg / P50"
         zero_hub_doc = dict(one_hub_doc, competitor_8hub_post_p50_ms={})
         zero_lb = leaderboard.compute_leaderboard(zero_hub_doc, cfg=cfg)
         zero_html = rh.render_index_html(zero_lb)
-        self.assertNotIn("8-Hub Avg / P50", zero_html)
+        self.assertNotIn(f"{n}-Hub Avg / P50", zero_html)
         self.assertIn("Latency P50", zero_html)
-        self.assertNotIn("8-Hub Avg | 8-Hub P50", ai.render_leaderboard_md(zero_lb))
+        self.assertNotIn(f"{n}-Hub Avg | {n}-Hub P50", ai.render_leaderboard_md(zero_lb))
 
     def test_lambda_zip_bundle_imports_cleanly_in_isolated_env(self) -> None:
         packager = REPO_ROOT / "scripts" / "package_lambda.py"

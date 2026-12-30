@@ -92,7 +92,7 @@ def run_all(urls: dict[str, str], token: str, sink_dir: pathlib.Path, *, timeout
     fn = invoker or invoke_one
     ts = time.time()
     ok_count = fail_count = 0
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(urls))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(urls))) as pool:
         fut_to_rid = {pool.submit(fn, rid, url, token, timeout): rid for rid, url in sorted(urls.items())}
         for fut in concurrent.futures.as_completed(fut_to_rid):
             rid = fut_to_rid[fut]  # the configured target, never a region name echoed by the response

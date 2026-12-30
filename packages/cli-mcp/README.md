@@ -19,7 +19,7 @@ npx -y -p github:rpcvitals/rpcvitals rpcvitals pricing                          
 npx -y -p github:rpcvitals/rpcvitals rpcvitals recommend --priority cost --paid-sla   # Constraint-based ranking
 npx -y -p github:rpcvitals/rpcvitals rpcvitals compare alchemy infura --json          # Canonical A-vs-B comparison
 npx -y -p github:rpcvitals/rpcvitals rpcvitals workloads --chain base                 # Deep Archive & eth_getLogs track
-npx -y -p github:rpcvitals/rpcvitals rpcvitals probes                                 # 8-hub third-party probe status
+npx -y -p github:rpcvitals/rpcvitals rpcvitals probes                                 # Multi-region third-party probe status
 npx -y -p github:rpcvitals/rpcvitals rpcvitals verify drpc                            # Reproducible local curl command
 npx -y -p github:rpcvitals/rpcvitals rpcvitals evidence --limit 20                    # Redacted raw probe JSONL samples
 ```

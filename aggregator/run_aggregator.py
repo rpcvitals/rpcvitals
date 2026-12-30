@@ -202,7 +202,7 @@ def region_index(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def aggregate_latency(rows: list[sqlite3.Row], hubs: list[str], configured: list[str] | None = None,
                       regions: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """8-hub P50 matrix, per-vantage method POST P50, 24h reliability, multichain matrix, coverage (one tier).
+    """Per-hub P50 matrix, per-vantage method POST P50, 24h reliability, multichain matrix, coverage (one tier).
 
     City and continent come from ``regions`` (see ``region_index``) by ``region_id``; the labels a probe reports are only
     used for a region the config does not know, so a probe running an older config still lands on its canonical hub.

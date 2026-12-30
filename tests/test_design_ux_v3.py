@@ -91,7 +91,7 @@ class TestNavigation(SiteCase):
         self.assertEqual(re.findall(r'href="([^"]+)"', nav),
                          ["/", "/compare/", "/real-workload/", "/providers/", "/pricing/", "/chains/", "/methodology/", "/status/"])
         self.assertIn('<a href="/" aria-current="page">Leaderboard</a>', nav)
-        self.assertIn(f">Probes ({ai.online_probes(self.lb)}/8)</a>", nav)
+        self.assertIn(f">Probes ({ai.online_probes(self.lb)}/{len(ai.hubs_of(self.lb))})</a>", nav)
         self.assertIn('class="brand" href="/"', page)
 
     def test_api_menu_and_developer_dock(self) -> None:
@@ -109,7 +109,7 @@ class TestNavigation(SiteCase):
         page = rh.render_index_html(preview_lb())
         self.assertIn('<a class="status-pill" href="/status/"', page)
         self.assertIn('<span class="pill-seg">BASELINE PREVIEW</span>', page)
-        self.assertIn('<span class="pill-seg">0/8 Hubs Online</span>', page)
+        self.assertIn(f'<span class="pill-seg">0/{len(ai.hubs_of(self.lb))} Hubs Online</span>', page)
         self.assertIn('<span class="pill-seg">Details &rarr;</span>', page)
         live = rh.render_index_html(self.lb)
         self.assertIn('class="status-pill live" href="/status/"', live)

@@ -25,7 +25,12 @@ Independent, open-source, reproducible global Web3 RPC latency, head-freshness, 
 
 ## 6-Dim Composite Scoring Model
 
-1. **Global E2E Latency (25%)**: Real JSON-RPC `POST` P50/P95/P99 across 8 third-party public-cloud hubs (`Frankfurt`, `Newark`, `San Jose`, `Singapore`, `Tokyo`, `Seoul`, `Sydney`, `Sao Paulo`) with semantic `result`/`error` validation (`NR-07`).
+1. **Global E2E Latency (25%)**: Real JSON-RPC `POST` P50/P95/P99 across 19 third-party cloud hubs with semantic `result`/`error` validation (`NR-07`).
+   - **Europe (7)**  `Frankfurt`, `Stockholm`, `London`, `Dublin`, `Paris`, `Falkenstein`, `Helsinki`
+   - **North America (5)**  `N. Virginia`, `Ohio`, `San Jose`, `Oregon`, `Montreal`
+   - **Asia (5)**  `Singapore`, `Tokyo`, `Seoul`, `Osaka`, `Mumbai`
+   - **Oceania (1)**  `Sydney`
+   - **South America (1)**  `Sao Paulo`
 2. **Block Freshness (20%)**: New-head arrival lag (`Delta ms` vs first-seen block) to expose stale cached headers.
 3. **Total Data Freshness (20%)**: Head arrival lag + RPC P95 — true end-to-end time from on-chain state to usable response.
 4. **Method Consistency (15%)**: Balance across head, state, `eth_call`, `eth_getLogs`, and Deep Archive calls.
@@ -34,7 +39,7 @@ Independent, open-source, reproducible global Web3 RPC latency, head-freshness, 
 
 ## Stewardship & Neutrality
 
-RPCVitals is an independent, open-source Web3 RPC benchmark initiated and infrastructure-funded by the BlockVectra team. All production probes run on mainstream third-party public clouds — never inside any provider facility — Paid and Public tiers stay strictly separated, and every provider is measured and scored under identical public rules ([docs/neutrality-policy.md](docs/neutrality-policy.md), `NR-01..NR-08`).
+RPCVitals is an independent, open-source Web3 RPC benchmark initiated and infrastructure-funded by the BlockVectra team. All production probes run on third-party cloud infrastructure — never inside any provider facility — Paid and Public tiers stay strictly separated, and every provider is measured and scored under identical public rules ([docs/neutrality-policy.md](docs/neutrality-policy.md), `NR-01..NR-08`).
 
 ## Quick Start
 

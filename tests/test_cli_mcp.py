@@ -196,7 +196,7 @@ class TestCliMcp(unittest.TestCase):
         self.assertEqual([w["provider"] for w in only_base["workloads"]], ["Beta"])
         self.assertIn("getlogs_1m_backfill_usd", self._cli("workloads").stdout)
         pr = self._cli_json("probes")
-        self.assertEqual(len(pr["probes"]), 8)
+        self.assertEqual(len(pr["probes"]), len(PROBES["probes"]))
         self.assertIn("Sao Paulo", self._cli("probes").stdout)
 
     def test_verify(self) -> None:
@@ -283,7 +283,7 @@ class TestCliMcp(unittest.TestCase):
         self.assertEqual([w["provider"] for w in ok_payload(6)["workloads"]], ["Alpha"])
         ev = ok_payload(7)
         self.assertEqual([r["seq"] for r in ev["evidence"]["records"]], [3])
-        self.assertEqual(len(ev["probes"]["probes"]), 8)
+        self.assertEqual(len(ev["probes"]["probes"]), len(PROBES["probes"]))
         self.assertNotIn("hidden42", by_id[7]["result"]["content"][0]["text"])
         self.assertEqual(ok_payload(8)["mode"], "assembled-from-leaderboard")
 

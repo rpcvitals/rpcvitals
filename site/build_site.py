@@ -255,11 +255,11 @@ def _materialize(root: pathlib.Path, lb: dict[str, Any], paid_lb: dict[str, Any]
                       lambda c: _hook(rh, "render_chain_html", lambda *_: _fallback_chain(lb, c, dict(chains)[c]), lb, c, public_compares))
     pages += [_compare_index(root, lb, public_compares)] + compares
     if og_png is not None:
-        cfg = ai.site_config(lb)
+        cfg, hubs = ai.site_config(lb), ai.hubs_of(lb)
         _write(root / "og" / "home.png", og_png.render_home_og_png(cfg, lb))
         if paid_lb is not None:
             _write(root / "og" / "paid.png", og_png.render_home_og_png(cfg, paid_lb))
-        _write(root / "og" / "status.png", og_png.render_generic_og_png(cfg, "Third-Party Cloud Probe Fleet", "8 third-party cloud hubs, ASN & NTP drift", ["8 Hubs", "Multi-Region", "Open Telemetry"]))
+        _write(root / "og" / "status.png", og_png.render_generic_og_png(cfg, "Third-Party Cloud Probe Fleet", f"{len(hubs)} third-party cloud hubs, ASN & NTP drift", [f"{len(hubs)} Hubs", "Multi-Region", "Open Telemetry"]))
         _write(root / "og" / "methodology.png", og_png.render_generic_og_png(cfg, "Benchmark Methodology", "6-dim scoring weights, NR-01..08 neutrality & verify", ["6-Dim Score", "Open Source", "NR-01..08"]))
         _write(root / "og" / "real-workload.png", og_png.render_generic_og_png(cfg, "Real-Workload Track", "Deep Archive, eth_getLogs 1M backfill & multi-chain", ["Deep Archive", "eth_getLogs", "Multi-Chain"]))
         _write(root / "og" / "providers.png", og_png.render_generic_og_png(cfg, "Web3 RPC Providers", f"{len(provs)} benchmarked endpoints under identical probes", ["Neutral", "Reproducible"]))

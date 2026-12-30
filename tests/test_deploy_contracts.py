@@ -6,6 +6,7 @@ run_aggregator, build_site and neutrality gate run end to end.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import pathlib
@@ -236,22 +237,24 @@ class PipelineEndToEndTest(unittest.TestCase):
         self.assertLess(calls.index(deploys[0]), calls.index(put))
         records = _jsonl(self.state / "snapshots" / "evidence_public.jsonl")
         self.assertTrue(records)
-        self.assertTrue(all(r.get("kind") == "heartbeat" or r.get("tier") == "public" for r in records))
+        self.assertTrue(all(r.get("tier") == "public" for r in records))
         self.assertNotIn(FAKE_CF_TOKEN, self.agg.stdout + self.agg.stderr)
 
     def test_paid_record_in_public_evidence_blocks_publish_before_wrangler(self) -> None:
         self.assertEqual(self.agg.returncode, 0, self.agg.stderr)
         snaps = self.tmp / "tampered-snapshots"
         shutil.copytree(self.state / "snapshots", snaps)
-        paid = next(r for r in _jsonl(snaps / "evidence_paid.jsonl") if r.get("tier") == "paid")
-        with (snaps / "evidence_public.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(paid) + "\n")
+        public = (snaps / "evidence_public.jsonl").read_text(encoding="utf-8")
+        paid = {r["kind"]: r for r in _jsonl(snaps / "evidence_paid.jsonl") if r.get("tier") == "paid"}
         log = self.tmp / "tampered-wrangler.log"
         env = dict(self.agg_env, SNAPSHOT_DIR=str(snaps), DIST_DIR=str(self.state / "dist"), FAKE_TOOL_LOG=str(log))
-        res = _run([str(SCRIPTS / "publish-pages.sh")], env)
-        self.assertNotEqual(res.returncode, 0)
-        self.assertIn("not tier=public", res.stderr)
-        self.assertFalse(log.exists() and log.read_text(encoding="utf-8").strip(), "wrangler must never run")
+        for kind in ("heartbeat", "latency"):
+            with self.subTest(kind=kind):
+                (snaps / "evidence_public.jsonl").write_text(public + json.dumps(paid[kind]) + "\n", encoding="utf-8")
+                res = _run([str(SCRIPTS / "publish-pages.sh")], env)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("not tier=public", res.stderr)
+                self.assertFalse(log.exists() and log.read_text(encoding="utf-8").strip(), "wrangler must never run")
 
 
 class NodeRuntimeContractTest(unittest.TestCase):
@@ -396,13 +399,49 @@ class EwrMappingContractTest(unittest.TestCase):
 
     def test_other_probe_ids_exist_in_config_ssot(self) -> None:
         ids = set(re.findall(r'probe_id\s*=\s*"([a-z0-9-]+)"', self.tfv))
-        self.assertEqual(len(ids), 8)
+        self.assertEqual(len(ids), 8, "the Terraform VM fleet is its own 8-node subset of the configured regions")
         self.assertEqual(ids - {"na-ewr"} - REGION_IDS, set())
 
     @unittest.skipUnless("na-ewr" in REGION_IDS, "pending config/providers*.json probe_regions na-ewr (config SSOT owner)")
     def test_ewr_probe_id_declared_in_config_ssot(self) -> None:
         region = next(r for r in CONFIG["probe_regions"] if r["id"] == "na-ewr")
         self.assertEqual(region["city"], "N. Virginia")
+
+
+class LambdaFleetContractTest(unittest.TestCase):
+    """Only cloud regions in the global fleet are deployed by the AWS script."""
+
+    @property
+    def script(self) -> str:
+        path = REPO_ROOT / "scripts" / "deploy_aws_lambda_probes.sh"
+        if not path.is_file() and not (REPO_ROOT / ".github/workflows/live-refresh.yml").is_file():
+            self.skipTest("The public snapshot omits the Lambda deployment script and live workflow")
+        return path.read_text(encoding="utf-8")
+
+    @property
+    def pairs(self) -> list[tuple[str, str, str]]:
+        return re.findall(r'^  "([a-z0-9-]+):([a-z0-9-]+):(\d+)"$', self.script, re.M)
+
+    def test_region_pairs_mirror_config_order_ids_and_aws_regions(self) -> None:
+        regions = [r for r in CONFIG["probe_regions"] if r["cloud_hint"] == "third-party-cloud"]
+        self.assertEqual([(rid, aws) for rid, aws, _ in self.pairs], [(r["id"], r["region"]) for r in regions])
+        self.assertEqual(len(regions), 17)
+        self.assertEqual(len({aws for _, aws, _ in self.pairs}), 17)
+
+    def test_global_fleet_includes_two_independent_european_regions(self) -> None:
+        regions = CONFIG["probe_regions"]
+        self.assertEqual(len(regions), 19)
+        self.assertEqual(collections.Counter(r["cloud_hint"] for r in regions), {"third-party-cloud": 17, "third-party-vps": 2})
+        self.assertEqual(collections.Counter(r["continent"] for r in regions),
+                         {"EU": 7, "NA": 5, "AS": 5, "OC": 1, "SA": 1})
+        self.assertEqual([(r["id"], r["city"], r["region"], r["country"]) for r in regions if r["cloud_hint"] == "third-party-vps"],
+                         [("eu-fsn", "Falkenstein", "de-fsn", "DE"), ("eu-hel", "Helsinki", "fi-hel", "FI")])
+
+    def test_only_frankfurt_and_virginia_race_heads(self) -> None:
+        self.assertEqual({rid: secs for rid, _, secs in self.pairs if secs != "0"}, {"eu-fra": "25", "na-ewr": "25"})
+
+    def test_operator_messages_state_the_real_fleet_size(self) -> None:
+        self.assertEqual(set(re.findall(r"(\d+) (?:AWS Lambda|AWS regions)", self.script)), {str(len(self.pairs))})
 
 
 if __name__ == "__main__":

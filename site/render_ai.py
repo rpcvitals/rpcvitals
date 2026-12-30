@@ -67,7 +67,7 @@ MACHINE_ENDPOINTS: list[tuple[str, str]] = [
     ("/openapi.json", "OpenAPI 3.1.0 specification covering all read-only JSON/Markdown/NDJSON endpoints"),
     ("/llms-full.txt", "Full benchmark & pricing digest in plain Markdown (HTML routes also support Accept: text/markdown)"),
     ("/status/", "Third-party cloud probe fleet status (cloud, region, ASN, heartbeat, NTP drift)"),
-    ("/methodology/", "Open scoring formulas, 8-hub third-party cloud probe spec, neutrality rules (NR-01..NR-08) and reproduction"),
+    ("/methodology/", "Open scoring formulas, multi-region third-party cloud probe spec, neutrality rules (NR-01..NR-08) and reproduction"),
     ("/real-workload/", "Deep Archive verification, eth_getLogs 1M-block backfill estimates and multi-chain coverage track"),
     ("/pricing/", "Pricing panorama: effective USD per 1M requests and estimated monthly bills per workload scenario"),
     ("/providers/", "Configured provider index; one page per provider at /providers/{slug}/"),

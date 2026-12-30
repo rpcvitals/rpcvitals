@@ -206,6 +206,7 @@ class TestProbeRegionAndValidatorBehaviour(unittest.TestCase):
             return lambda cfg: cfg.update(kw)
 
         self.assertEqual(self._nr05(lambda cfg: None), [])
+        self.assertEqual(self._nr05(lambda cfg: cfg.update(probe_regions=cfg["probe_regions"][-8:])), [], "8 cities stay the minimum")
         policy = {"isolation": "strict_public_paid_separation", "public": "p", "paid": "k"}
         cases = [
             (region(id=""), "id must be non-empty"), (region(id="ap-sel"), "id must be unique"),
@@ -213,7 +214,9 @@ class TestProbeRegionAndValidatorBehaviour(unittest.TestCase):
             (region(continent="XX"), "continent"), (region(continent=None), "continent"), (region(continent=["EU"]), "continent"),
             (region(cloud_hint=""), "cloud_hint"), (region(cloud_hint="Provider Colocated DC"), "cloud_hint"),
             (region(cloud_hint="BlockVectra-dc1"), "cloud_hint"), (region(cloud_hint="quick_node metal"), "cloud_hint"),
-            (lambda cfg: cfg["probe_regions"].pop(0), "(got 7)"), (lambda cfg: cfg["probe_regions"].append("x"), "JSON objects"),
+            (lambda cfg: cfg.update(probe_regions=cfg["probe_regions"][-7:]), "(got 7)"),
+            (lambda cfg: cfg.update(probe_regions=[r for r in cfg["probe_regions"] if r["city"] != "Seoul"]), "including Seoul"),
+            (lambda cfg: cfg["probe_regions"].append("x"), "JSON objects"),
             (top(probe_regions=None), "(got 0)"), (top(forbidden_clouds=[]), "forbidden_clouds"),
             (top(forbidden_clouds="provider-colocated"), "forbidden_clouds"), (top(forbidden_clouds=["", "x"]), "forbidden_clouds"),
             (top(tier_policy="strict_public_paid_separation"), "tier_policy"), (top(tier_policy={}), "tier_policy"),

@@ -261,7 +261,7 @@ class TestRenderHtml(unittest.TestCase):
         self.assertIn("+62 ms", out)
         self.assertIn("-1.2 ms", out)
         self.assertIn("AS14066", out)
-        self.assertIn("7/8 probes healthy", out)
+        self.assertIn(f"{len(HUBS) - 1}/{len(HUBS)} probes healthy", out)
         self.assertIn("Transparency Disclosure", out)
         self.assertIn("zero provider-colocated probes", out)
 
@@ -269,7 +269,7 @@ class TestRenderHtml(unittest.TestCase):
         lb = build_lb()
         del lb["probes_status"]
         out = rh.render_status_html(lb)
-        self.assertIn("0/8 probes healthy", out)
+        self.assertIn(f"0/{len(HUBS)} probes healthy", out)
         self.assertIn("<strong>Seoul</strong>", out)
 
 
@@ -323,8 +323,8 @@ class TestRenderAi(unittest.TestCase):
         self.assertEqual(cj["slug"], "alpha-nodes-vs-bravo-rpc")
         self.assertEqual(cj["html_url"], "/compare/alpha-nodes-vs-bravo-rpc/")
         self.assertEqual([p["name"] for p in cj["providers"]], ["Alpha Nodes", "Bravo RPC"])
-        self.assertEqual(len(cj["hubs"]), 8)
-        self.assertEqual(cj["hub_wins"], {"Alpha Nodes": 8, "Bravo RPC": 0})
+        self.assertEqual(len(cj["hubs"]), len(HUBS))
+        self.assertEqual(cj["hub_wins"], {"Alpha Nodes": len(HUBS), "Bravo RPC": 0})
         self.assertEqual(cj["hubs"][0]["delta_ms"], -7.0)
         self.assertEqual(len(cj["dimensions"]), 6)
         # Full 6-dim scoring is active on both Public and Paid tiers (Efficiency & Value 10%).

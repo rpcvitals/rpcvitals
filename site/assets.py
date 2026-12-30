@@ -249,7 +249,14 @@ PRICING_CSS = """
 }
 """
 
-SITE_JS = """
+
+def _inline_js(source: str) -> str:
+    """Keep line breaks for JavaScript parsing, but omit indentation and standalone comments."""
+    lines = (line.lstrip() for line in source.split("\n"))
+    return "\n".join(line for line in lines if not line.startswith("//"))
+
+
+SITE_JS = _inline_js("""
 document.documentElement.classList.add("js");
 var openDrawers = 0, openMenus = 0, openPops = new Set(), popRaf = 0, picked = [], barRefs = null, warmed = new Set();
 var deferIdle = window.requestIdleCallback ? function (fn) { requestIdleCallback(fn, { timeout: 1500 }); } : function (fn) { setTimeout(fn, 0); };
@@ -785,7 +792,7 @@ d.addEventListener("change",e=>{b=e.target;if(!b.matches)return;if(b.matches(".c
 function sendPv(){if(!pvSent&&!d.prerendering){pvSent=1;track("pageview",u)}}
 if(d.prerendering)d.addEventListener("prerenderingchange",sendPv,{once:true});else deferIdle(sendPv);
 window.addEventListener("pagehide",sendPv,{once:true});})();
-"""
+""")
 
 PRICING_JS = """
 var tcoMix = null;

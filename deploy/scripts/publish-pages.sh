@@ -51,7 +51,7 @@ for n, line in enumerate(text.splitlines(), 1):
     if not line.strip():
         continue
     rec = json.loads(line)
-    if rec.get("kind") != "heartbeat" and rec.get("tier") != "public":
+    if rec.get("tier") != "public":
         sys.exit("evidence_public.jsonl line %d is not tier=public" % n)' "$ROOT/collector" "$EVIDENCE_FILE"; then
   die "public evidence gate failed; publish aborted"
 fi

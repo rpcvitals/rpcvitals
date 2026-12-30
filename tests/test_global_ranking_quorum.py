@@ -10,6 +10,7 @@ import copy
 import gzip
 import json
 import pathlib
+import random
 import re
 import sys
 import tempfile
@@ -45,26 +46,29 @@ DEMO = next(p["name"] for p in CFG["providers"] if p.get("endpoint_kind") == "de
 NOW = 1_800_000_000.0
 FIVE_THREE = ["eu-fra", "na-ewr", "na-sjc", "ap-sin", "ap-nrt"]  # EU, NA, AS
 FIVE_TWO = ["na-ewr", "na-sjc", "ap-sin", "ap-nrt", "ap-sel"]  # NA, AS
+SEVEN_FOUR = [*FIVE_THREE, "ap-sel", "oc-syd"]  # EU, NA, AS, OC
 
 
-def _doc(measured: list[str], online: list[str] | None = None, tier: str = "public") -> dict[str, Any]:
+def _doc(measured: list[str], online: list[str] | None = None, tier: str = "public",
+         providers: list[str] | None = None) -> dict[str, Any]:
     """Fully covered snapshot: every product provider measured in ``measured``, the first one always the quickest."""
+    names = providers if providers is not None else PROVS
     rel = {"samples": 40, "success_rate": 1.0, "error_rate": 0.0, "p95_ms": 160.0, "jitter_p99_p50": 1.5,
            "region_p95_ms": {rid: 90.0 for rid in measured}, "tail_source": "exact_pooled_samples"}
     return {
         "kind": "aggregate_snapshot", "tier": tier, "window_hours": 24, "timestamp_utc": "2026-12-30T00:00:00Z",
         "observed_at": "2026-12-30T00:00:00Z", "build_timestamp_utc": "2026-12-30T00:05:00Z",
-        "competitor_8hub_post_p50_ms": {CITY[rid]: {p: 40.0 + 10 * i + j for i, p in enumerate(PROVS)}
+        "competitor_8hub_post_p50_ms": {CITY[rid]: {p: 40.0 + 10 * i + j for i, p in enumerate(names)}
                                         for j, rid in enumerate(measured)},
-        "post_p50_ms": {"eu_vantage": {p: {"eth_blockNumber": 40.0, "eth_call": 44.0} for p in PROVS}, "apac_vantage": {}},
-        "method_reliability": {p: {"eth_blockNumber": 1.0, "eth_call": 1.0} for p in PROVS},
-        "reliability_24h": {p: dict(rel) for p in PROVS},
-        "multichain_matrix": {"eth": {p: 40.0 + i for i, p in enumerate(PROVS)}, "base": {p: 30.0 + i for i, p in enumerate(PROVS)}},
+        "post_p50_ms": {"eu_vantage": {p: {"eth_blockNumber": 40.0, "eth_call": 44.0} for p in names}, "apac_vantage": {}},
+        "method_reliability": {p: {"eth_blockNumber": 1.0, "eth_call": 1.0} for p in names},
+        "reliability_24h": {p: dict(rel) for p in names},
+        "multichain_matrix": {"eth": {p: 40.0 + i for i, p in enumerate(names)}, "base": {p: 30.0 + i for i, p in enumerate(names)}},
         "real_workload": {p: {"getlogs_1000": {"samples": 2, "success_rate": 1.0, "block_span": 1000 - 100 * i,
                                                "est_1m_backfill_secs": 90.0 + i},
-                              "deep_archive": {"samples": 2, "success_rate": 1.0, "p50_ms": 40.0}} for i, p in enumerate(PROVS)},
+                              "deep_archive": {"samples": 2, "success_rate": 1.0, "p50_ms": 40.0}} for i, p in enumerate(names)},
         "freshness_race_eu": {"eth_mainnet_samples": [
-            {"block": 21000000 + i, "leader": PA, "region_id": measured[0], "deltas_ms": {p: 5.0 * j for j, p in enumerate(PROVS)}}
+            {"block": 21000000 + i, "leader": names[0], "region_id": measured[0], "deltas_ms": {p: 5.0 * j for j, p in enumerate(names)}}
             for i in range(3)] if measured else []},
         "probes_status": online_probes(CFG, "2026-12-30T00:00:00Z", measured if online is None else online)}
 
@@ -91,8 +95,8 @@ class TestQuorumVerdict(unittest.TestCase):
             self.assertEqual(set(leftovers), {None}, "a composite must not be recomputable from the published row")
         self.assertEqual([r["provider"] for r in lb["providers"]], sorted(PROVS, key=str.casefold))
 
-    def test_eight_seven_and_five_regions_on_three_continents_rank(self) -> None:
-        for regions, continents in ((ALL, 5), (ALL[:7], 4), (FIVE_THREE, 3)):
+    def test_all_seven_and_five_regions_on_three_continents_rank(self) -> None:
+        for regions, continents in ((ALL, 5), (SEVEN_FOUR, 4), (FIVE_THREE, 3)):
             with self.subTest(regions=regions):
                 lb = _lb(_doc(regions))
                 g = lb["global_ranking"]
@@ -107,7 +111,7 @@ class TestQuorumVerdict(unittest.TestCase):
                 self.assert_paused(_lb(_doc(regions)), len(regions), continents)
 
     def test_a_region_needs_both_a_live_probe_and_a_valid_measurement(self) -> None:
-        self.assert_paused(_lb(_doc(["eu-fra"], online=ALL)), 1, 1)  # eight heartbeats, one measuring probe
+        self.assert_paused(_lb(_doc(["eu-fra"], online=ALL)), 1, 1)  # every probe beats, only one measures
         self.assert_paused(_lb(_doc(ALL, online=["eu-fra"])), 1, 1)  # old measurements of probes that went away
         doc = _doc(ALL)
         for rid in ALL[1:]:
@@ -133,7 +137,7 @@ class TestQuorumVerdict(unittest.TestCase):
                 self.assert_paused(_lb(doc), 0, 0)
 
     def test_region_and_provider_admission_read_the_same_fresh_samples(self) -> None:
-        """A provider with a 24h latency in all eight hubs but fresh samples in only two of them gets no global rank."""
+        """A provider with a 24h latency in every hub but fresh samples in only two of them gets no global rank."""
         for fresh_regions, ranked in ((2, False), (3, True)):
             doc = _doc(ALL)
             for p in doc["probes_status"][fresh_regions:]:
@@ -141,7 +145,8 @@ class TestQuorumVerdict(unittest.TestCase):
             lb = _lb(doc)
             row = _row(lb, PA)
             with self.subTest(fresh_regions=fresh_regions):
-                self.assertEqual((lb["global_ranking"]["status"], lb["global_ranking"]["verified_regions"], row["sample_n"]), ("active", 8, 8))
+                self.assertEqual((lb["global_ranking"]["status"], lb["global_ranking"]["verified_regions"], row["sample_n"]),
+                                 ("active", len(ALL), len(ALL)))
                 self.assertEqual((row["rank"] is not None, row["rank_status"]),
                                  (ranked, "ranked" if ranked else "unranked_insufficient_regions"))
                 self.assertEqual(sum(r["rank"] is not None for r in lb["providers"]), len(PROVS) - (not ranked))
@@ -186,7 +191,7 @@ class TestSurvivorshipBias(unittest.TestCase):
         return _row(lb, PA), _row(lb, PB)
 
     def test_failing_a_far_hub_never_beats_answering_it(self) -> None:
-        for regions in (ALL, ALL[:7], ["eu-fra", "na-ewr", "ap-sin", "oc-syd", "sa-gru"]):
+        for regions in (ALL, SEVEN_FOUR, ["eu-fra", "na-ewr", "ap-sin", "oc-syd", "sa-gru"]):
             down, up = self._pair(regions, None)
             with self.subTest(regions=len(regions)):
                 self.assertEqual((down["penalized_hubs"], up["penalized_hubs"]), ([CITY["oc-syd"]], []))
@@ -198,6 +203,7 @@ class TestSurvivorshipBias(unittest.TestCase):
 
     def test_penalty_is_the_worst_latency_anchor(self) -> None:
         self.assertEqual(scoring.HUB_FAILURE_PENALTY_MS, 2000.0)
+        self.assertGreater(1 / len(ALL), 0.05, "one lost hub owns the scored P95 only while it is over 5% of the fleet")
         down, _ = self._pair(["eu-fra", "na-ewr", "ap-sin", "oc-syd", "sa-gru"], None)
         # Scored hub P50 is the median of 50, 50, 50, 50 and 2000 ms; the lost hub owns the scored P95, which is worth 0.
         self.assertAlmostEqual(down["dimension_scores"]["global_latency"],
@@ -233,7 +239,7 @@ class TestSurvivorshipBias(unittest.TestCase):
                 self.assertIn("hub P50 is 10 ms, average 10 ms", page)
                 self.assertFalse([s for s in [*drawn, page] if re.search(r"\b2,?000(\.0)? ms", s)])
         active = _row(self._mostly_down(ALL, 3), PB)
-        self.assertEqual(active["dimension_scores"]["global_latency"], 0.0, "five of eight hubs lost: scored P50 and P95 are both 2000 ms")
+        self.assertEqual(active["dimension_scores"]["global_latency"], 0.0, "most hubs lost: scored P50 and P95 are both 2000 ms")
 
     def test_a_lost_hub_buys_no_place_on_the_pareto_frontier(self) -> None:
         """Its measured P50 is the quickest of all, so a frontier over measured latencies would wrongly admit it."""
@@ -269,6 +275,62 @@ class TestSurvivorshipBias(unittest.TestCase):
             doc["hub_requests"] = {CITY["oc-syd"]: {PA: counts}}
             with self.subTest(counts=counts):
                 self.assertEqual(_row(_lb(doc), PA)["penalized_hubs"], [CITY["oc-syd"]] if failed else [])
+
+
+class TestFullFleetPageBudget(unittest.TestCase):
+    def test_home_of_a_fully_measured_active_fleet_stays_inside_the_gzip_budget(self) -> None:
+        """Every configured hub measured with noisy values and the ranking active."""
+        rng, doc = random.Random(17), _doc(ALL)
+        for cells in doc["competitor_8hub_post_p50_ms"].values():
+            cells.update({p: round(rng.uniform(5, 400), 1) for p in cells})
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "full.json").write_text(json.dumps(doc), encoding="utf-8")
+            lb = build_site.build_site(root / "full.json", root / "dist", CONFIG_PATH)
+            self.assertEqual((lb["global_ranking"]["status"], lb["global_ranking"]["verified_regions"]), ("active", len(ALL)))
+            home = (root / "dist" / "index.html").read_bytes()
+            self.assertIn(f"{len(ALL)}-Hub Avg / P50".encode(), home)
+            self.assertLessEqual(len(gzip.compress(home, 9)), 27_800)
+
+    def test_full_history_both_tiers_and_all_chains_fit_on_every_page(self) -> None:
+        rng = random.Random(19)
+        chains = [c["chain"] for c in leaderboard.load_workloads(CONFIG_PATH)["multichain_catalog"]]
+        paid = [p["name"] for p in CFG["providers"] if p.get("paid_env_var")]
+        snapshot = 1_798_588_800  # 2026-12-30T00:00:00Z, the observation time in _doc
+        days = [store.utc_day(snapshot - i * 86400) for i in reversed(range(agg.TREND_DAYS))]
+
+        def ms() -> float:
+            return round(rng.uniform(5, 1200), 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            dist = root / "dist"
+            for tier, names in (("public", PROVS), ("paid", paid)):
+                doc = _doc(ALL, tier=tier, providers=names)
+                for cells in doc["competitor_8hub_post_p50_ms"].values():
+                    cells.update({p: ms() for p in names})
+                doc["multichain_matrix"] = {ch: {p: ms() for p in names} for ch in chains}
+                doc["trend_7d"] = {"chain": "eth", "days": days, "p50_ms": {p: [ms() for _ in days] for p in names}}
+                samples = []
+                for i in range(agg.FRESHNESS_SAMPLES_MAX):
+                    leader = rng.choice(names)
+                    samples.append({"block": 22000000 + i * 300, "slot_timestamp": snapshot - (agg.FRESHNESS_SAMPLES_MAX - i) * 3600,
+                                    "leader": leader, "region_id": "eu-fra" if i % 2 else "na-ewr",
+                                    "deltas_ms": {p: 0 if p == leader else ms() for p in names}})
+                doc["freshness_race_eu"]["eth_mainnet_samples"] = samples
+                (root / f"{tier}.json").write_text(json.dumps(doc), encoding="utf-8")
+            build_site.build_site(root / "public.json", dist, CONFIG_PATH, paid_input=root / "paid.json")
+            pages = list(dist.rglob("*.html"))
+            self.assertGreater(len(pages), 60)
+            for path in pages:
+                raw = path.read_bytes()
+                limit = 27_800 if path == dist / "index.html" else check_seo.MAX_GZIP_BYTES
+                self.assertLessEqual(len(gzip.compress(raw, 9)), limit, path.relative_to(dist))
+            for path in (dist / "index.html", dist / "paid/index.html"):
+                page = path.read_text(encoding="utf-8")
+                self.assertIn(f"{len(ALL)}-Hub Avg / P50", page)
+                self.assertIn('class="chart-svg trend-svg"', page)
+                self.assertIn("Multi-Chain Coverage Matrix", page)
 
 
 LD_RE = re.compile(r'<script type="application/ld\+json">(.*?)</script>', re.S)
@@ -437,7 +499,7 @@ class TestTierAndRegionIdentity(unittest.TestCase):
         self.ingest(*[r for rid in ALL for r in (*(_eth(NOW - 60, rid, provider=p) for p in PROVS),
                                                  _rec("heartbeat", NOW - 15, rid, "public"))])
         lb = _lb(self.snap())
-        self.assertEqual((lb["global_ranking"]["status"], lb["global_ranking"]["verified_regions"]), ("active", 8))
+        self.assertEqual((lb["global_ranking"]["status"], lb["global_ranking"]["verified_regions"]), ("active", len(ALL)))
 
     def test_heartbeat_without_a_tier_is_rejected(self) -> None:
         self.assertEqual(self.ingest(_rec("heartbeat", NOW - 5, "eu-fra", None), _rec("heartbeat", NOW - 5, "eu-fra", "gold")),
@@ -472,9 +534,9 @@ class TestTierAndRegionIdentity(unittest.TestCase):
             _eth(NOW - (60 if i < 2 else 18 * 3600), rid, provider=PA), *(_eth(NOW - 60, rid, provider=p) for p in PROVS[1:]),
             _rec("heartbeat", NOW - 15, rid, "public"))])
         snap = self.snap()
-        self.assertEqual(sum(cells[PA] is not None for cells in snap["competitor_8hub_post_p50_ms"].values()), 8)
+        self.assertEqual(sum(cells[PA] is not None for cells in snap["competitor_8hub_post_p50_ms"].values()), len(ALL))
         fresh = leaderboard.fresh_eth_providers(snap, CFG, snap["competitor_8hub_post_p50_ms"])
-        self.assertEqual({p: sum(p in names for names in fresh.values()) for p in PROVS}, {PA: 2, **dict.fromkeys(PROVS[1:], 8)})
+        self.assertEqual({p: sum(p in names for names in fresh.values()) for p in PROVS}, {PA: 2, **dict.fromkeys(PROVS[1:], len(ALL))})
         lb = _lb(snap)
         self.assertEqual((lb["global_ranking"]["status"], _row(lb, PA)["rankable"], _row(lb, PA)["rank"]), ("active", False, None))
 

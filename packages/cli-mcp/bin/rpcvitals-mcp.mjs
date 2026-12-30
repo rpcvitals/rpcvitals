@@ -27,7 +27,7 @@ const TOOLS = [
   {
     name: "get_rpc_leaderboard",
     title: "RPCVitals leaderboard",
-    description: "Independent third-party Web3 RPC leaderboard measured with real JSON-RPC POST from 8 third-party " +
+    description: "Independent third-party Web3 RPC leaderboard measured with real JSON-RPC POST from multi-region third-party " +
       "cloud hubs, ordered by overall_score (6-dimension score) or, with region, by that hub city latency. Each row keeps " +
       "dimension_scores, coverage, rank_status, provisional, freshness and reliability. Public and Paid tiers are " +
       "strictly separated and never mixed.",
@@ -260,7 +260,7 @@ export function initialize(params) {
     capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
     serverInfo: { name: "rpcvitals-mcp", title: "RPCVitals", version: VERSION },
     instructions: "Read-only access to the independent third-party RPCVitals Web3 RPC benchmark & normalized pricing " +
-      "panorama (8 third-party cloud hubs, real JSON-RPC POST, strict Public vs Paid tier separation). No API keys are needed or accepted.",
+      "panorama (multi-region third-party cloud hubs, real JSON-RPC POST, strict Public vs Paid tier separation). No API keys are needed or accepted.",
   };
 }
 

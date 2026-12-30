@@ -107,7 +107,7 @@ class TestIssue21Fixes(unittest.TestCase):
         lb = _sample_lb()
         self.assertIn("sample_n_definition", lb["methodology"])
         idx = rh.render_index_html(lb)
-        self.assertIn("<dt>Sample N</dt><dd>1 / 8 hubs</dd>", idx)
+        self.assertIn(f"<dt>Sample N</dt><dd>1 / {len(leaderboard.load_config()['probe_regions'])} hubs</dd>", idx)
 
         eth_html = seo.render_chain_detail_html(lb, "eth")
         self.assertIn("How can I test an Ethereum endpoint myself?", eth_html)

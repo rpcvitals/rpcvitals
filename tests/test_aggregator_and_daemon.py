@@ -68,7 +68,7 @@ def build_probe_files(ingest: pathlib.Path, now: float) -> None:
                 for tier in TIER_BASE]
         for tier, base in TIER_BASE.items():
             for pi, prov in enumerate(PROVIDERS):
-                p50 = base + ri * 10 + pi
+                p50 = base + ri * 5 + pi  # narrow enough that no paid hub ever reaches the public value range
                 for day in range(7):
                     ts = now - 60 - day * 86400
                     recs.append(_rec("latency", ts, region, tier, provider=prov, chain="eth",
@@ -131,9 +131,9 @@ class TestAggregatorEndToEnd(unittest.TestCase):
             self.assertTrue(vals and all(lo <= v < hi for v in vals), vals)
             for prov, rel in snap["reliability_24h"].items():
                 self.assertTrue(lo <= rel["p50_ms"] < hi, (prov, rel))
-                # Ethereum only: 8 good + 8 failed batches of 1+15 requests; the 8 good Base batches never dilute it.
-                self.assertEqual((rel["request_attempts"], rel["success_rate"]), (256, 0.5))
-                self.assertEqual((rel["pooled_samples"], rel["tail_source"]), (120, "exact_pooled_samples"))
+                # Ethereum only: per region 1 good + 1 failed batch of 1+15 requests; its good Base batch never dilutes it.
+                self.assertEqual((rel["request_attempts"], rel["success_rate"]), (len(REGIONS) * 2 * 16, 0.5))
+                self.assertEqual((rel["pooled_samples"], rel["tail_source"]), (len(REGIONS) * 15, "exact_pooled_samples"))
                 self.assertGreaterEqual(rel["jitter_p99_p50"], 1.0)
             self.assertEqual(set(snap["multichain_matrix"]), {"eth", "base"})
             wl = snap["real_workload"][PA]
@@ -162,16 +162,16 @@ class TestAggregatorEndToEnd(unittest.TestCase):
                 for (raw,) in conn.execute(f"SELECT raw FROM {table}"):
                     self.assertFalse(any(s in raw for s in SECRETS))
 
-    def test_probes_status_covers_eight_cities_with_ntp(self) -> None:
+    def test_probes_status_covers_every_configured_city_with_ntp(self) -> None:
         probes = self._snap("public")["probes_status"]
-        self.assertEqual(len(probes), 8)
+        self.assertEqual([p["city"] for p in probes], [r["city"] for r in REGIONS])
         self.assertIn("Seoul", {p["city"] for p in probes})
         for p in probes:
             self.assertEqual(p["status"], "online")
             self.assertIsNotNone(p["ntp_offset_ms"])
             self.assertIsNotNone(p["last_heartbeat_utc"])
             self.assertEqual(p["cloud_provider"], "third-party-vps")
-        self.assertEqual(self.result["probes_online"], 8)
+        self.assertEqual(self.result["probes_online"], len(REGIONS))
 
     def test_trend_7d_generated_per_tier(self) -> None:
         for tier in ("public", "paid"):

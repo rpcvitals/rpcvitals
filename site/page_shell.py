@@ -457,7 +457,12 @@ def _page(
     ]
     if json_ld:
         raw = json.dumps(json_ld, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-        meta.append(f'<script type="application/ld+json">{raw}</script>')
+        ld = f'<script type="application/ld+json">{raw}</script>'
+        if canonical == "/":
+            # Keep the FAQ and its structured copy within the same 32 KiB DEFLATE window.
+            body += "\n    " + ld
+        else:
+            meta.append(ld)
     head = "\n  ".join(meta)
     spec = "" if noindex else f'  <script type="speculationrules">{assets.SPECULATION_RULES}</script>\n'
     return (
